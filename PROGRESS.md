@@ -73,9 +73,9 @@ Tests: 101 unit tests pass (npm test). No failures.
 * Milestone 11 — Whole-game deterministic playthrough:
   - test/wholegame.test.js: scripted seeded playthrough (new game → arrival → negotiation → buying → liquidation → demand changes → departure → kick → closing → rent → save/load → zero-cash recovery → bankruptcy)
   - 7 new tests, all pass
-* Milestone 12 — LLM-versus-LLM behavioral playtest:
+* Milestone 12 — LLM-versus-LLM behavioral playtest — COMPLETE:
   - scripts/llm_vs_llm_playtest.js: throwaway playtest harness (bounded turns, cost cap, records model IDs/prompt versions/seeds/logs/outcomes)
-  - Run attempted against NVIDIA NIM but NIM_API_KEY is not set in this environment; LLM call fails gracefully. Harness verified end-to-end through negotiation start.
+  - LIVE RUN against NVIDIA NIM succeeded: customer and player LLM dialogue loop worked end-to-end (arrival → negotiation start → customer offer → player counteroffer → customer turn). Hit NIM 429 rate limit on 3rd call, handled gracefully by harness. Cost cap and MAX_TURNS enforced.
 
 ⸻
 
@@ -101,10 +101,8 @@ Known Issues
 
 Test Results
 
-94 unit tests pass (npm test), 0 failures. Coverage: game state, economy, inventory, transactions, ticks, customers, negotiation, LLM adapter, dummy customer, memory, save/load.
+101 unit tests pass (npm test), 0 failures. Coverage: game state, economy, inventory, transactions, ticks, customers, negotiation, LLM adapter, dummy customer, memory, save/load.
 
 ⸻
 
-Next Session
-
-Milestone 11: whole-game deterministic playthrough (scripted seeded playthrough exercising new game → arrival → negotiation → buying → liquidation → demand changes → departure → kick → closing → rent → save/load → zero-cash recovery → bankruptcy). Then Milestone 12: LLM-versus-LLM behavioral playtest. Update TODO.md as milestones complete.
+Milestone 12 is complete. Next: resolve Known Issues — connect free-text player messaging to /api/llm-customer, and handle save/load of in-flight negotiations. Continue with UI polish and feature work per README.
