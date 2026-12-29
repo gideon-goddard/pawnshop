@@ -8,8 +8,10 @@ import {
   serialize,
   load,
   validate,
+  getRNG,
 } from './lib/game.js';
 import { sellToShop, shopSellsItem } from './lib/transactions.js';
+import { advanceTick, closeShop, newDay } from './lib/ticks.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const app = express();
@@ -31,7 +33,6 @@ function jsonState(res, state) {
 }
 
 app.use(express.json());
-
 app.use(express.static(join(__dirname, 'public')));
 
 app.post('/api/new-game', (_req, res) => {
@@ -88,6 +89,25 @@ app.post('/api/sell', (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+app.post('/api/tick', (req, res) => {
+  if (!requireState(res)) return;
+  const rng = getRNG(gameState);
+  const report = advanceTick(gameState, rng);
+  res.json({ state: serialize(gameState), liquidation: report.liquidation });
+});
+
+app.post('/api/close-day', (req, res) => {
+  if (!requireState(res)) return;
+  const result = closeShop(gameState);
+  res.json({ ...result, state: serialize(gameState) });
+});
+
+app.post('/api/new-day', (req, res) => {
+  if (!requireState(res)) return;
+  newDay(gameState);
+  res.json(serialize(gameState));
 });
 
 // Health endpoint for ops/load balancers.
