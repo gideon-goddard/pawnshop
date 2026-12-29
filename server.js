@@ -120,14 +120,15 @@ app.post('/api/new-day', (req, res) => {
   res.json(serialize(gameState));
 });
 
-// Customer arrives and begins a visit.
+// Customer arrives and begins a visit. Returns full state so the client can
+// re-render shop status too.
 app.post('/api/customer/arrive', (req, res) => {
   if (!requireState(res)) return;
   try {
     const { customerId } = req.body;
     const rng = getRNG(gameState);
-    const customer = assignCustomer(gameState, customerId, rng);
-    res.json({ customer });
+    assignCustomer(gameState, customerId, rng);
+    res.json({ state: serialize(gameState) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -147,7 +148,7 @@ app.post('/api/negotiate/start', (req, res) => {
       item,
       askingPrice,
     });
-    res.json({ negotiation });
+    res.json({ state: serialize(gameState), negotiation });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -164,7 +165,11 @@ app.post('/api/negotiate/action', (req, res) => {
       return;
     }
     const result = applyAction(gameState, { action, offer });
-    res.json({ negotiation: result.negotiation, acquired: result.acquired });
+    res.json({
+      state: serialize(gameState),
+      negotiation: result.negotiation,
+      acquired: result.acquired,
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -174,8 +179,8 @@ app.post('/api/negotiate/action', (req, res) => {
 app.post('/api/customer/kick', (req, res) => {
   if (!requireState(res)) return;
   try {
-    const customer = kickOut(gameState);
-    res.json({ customer });
+    kickOut(gameState);
+    res.json({ state: serialize(gameState) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -197,6 +202,7 @@ app.post('/api/llm-customer', async (req, res) => {
       res.status(409).json({ error: 'No open negotiation' });
       return;
     }
+
     // Bounded context: only what the customer should know.
     const context = buildCustomerContext(gameState, customer);
 
@@ -211,7 +217,7 @@ app.post('/api/llm-customer', async (req, res) => {
       gameState,
       negotiation
     );
-    res.json({ customer: customer.name, ...response });
+    res.json({ state: serialize(gameState), customer: customer.name, ...response });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
