@@ -56,12 +56,15 @@
 * Demand indicators, inventory list, error banners
 * Verified end-to-end in headless browser
 
-## Milestone 11: Whole-game deterministic playthrough — NEXT
-* Scripted seeded playthrough per README §11
-* Assert expected game state after every action
+## Milestone 11: Whole-game deterministic playthrough — DONE
+* test/wholegame.test.js — scripted seeded playthrough
+  (new game → arrival → negotiation → buying → liquidation → demand changes → departure → kick → closing → rent → save/load → zero-cash recovery → bankruptcy)
+* 7 new tests pass
 
-## Milestone 12: LLM-versus-LLM behavioral playtest
-* Actual LLM-driven gameplay with cost limits
-* Behavioral evaluation
+## Milestone 12: LLM-versus-LLM behavioral playtest — HARNESS READY (live run needs NIM_API_KEY)
+* scripts/llm_vs_llm_playtest.js — throwaway playtest harness
+  (bounded turns, cost cap, records model IDs/prompt versions/seeds/logs/outcomes)
+* Run attempted but NIM_API_KEY is not set in this environment; LLM call fails gracefully.
+* Harness verified end-to-end through negotiation start.
 
-Total unit tests: 94 pass, 0 failures (npm test).
+Total unit tests: 101 pass, 0 failures (npm test).

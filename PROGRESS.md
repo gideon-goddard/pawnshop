@@ -67,10 +67,15 @@ Development Log
 * Milestone 10 — Complete UI integration:
   - Frontend rewired to all API routes with .state extraction
   - Customer arrive, negotiate start, counteroffer/accept/reject, kick out, save/load, new game
-  - Demand indicators (all six attributes), inventory list, shop status bar, error banners
-  - Verified end-to-end in headless browser: new game → arrive → negotiate → kick
+Tests: 101 unit tests pass (npm test). No failures.
 
-Tests: 94 unit tests pass (npm test). No failures.
+2026-12-29 — Milestones 11–12 completed (setup)
+* Milestone 11 — Whole-game deterministic playthrough:
+  - test/wholegame.test.js: scripted seeded playthrough (new game → arrival → negotiation → buying → liquidation → demand changes → departure → kick → closing → rent → save/load → zero-cash recovery → bankruptcy)
+  - 7 new tests, all pass
+* Milestone 12 — LLM-versus-LLM behavioral playtest:
+  - scripts/llm_vs_llm_playtest.js: throwaway playtest harness (bounded turns, cost cap, records model IDs/prompt versions/seeds/logs/outcomes)
+  - Run attempted against NVIDIA NIM but NIM_API_KEY is not set in this environment; LLM call fails gracefully. Harness verified end-to-end through negotiation start.
 
 ⸻
 
