@@ -3,6 +3,9 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
+import { loadEnv } from './lib/env.js';
+loadEnv();
+
 import {
   newGame,
   serialize,
