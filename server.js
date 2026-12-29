@@ -14,6 +14,7 @@ import { sellToShop, shopSellsItem } from './lib/transactions.js';
 import { advanceTick, closeShop, newDay } from './lib/ticks.js';
 import { assignCustomer, kickOut } from './lib/customers.js';
 import { createLLMAdapter } from './lib/llm-adapter.js';
+import { buildCustomerContext } from './lib/memory.js';
 import {
   startNegotiation,
   validateAction,
@@ -196,12 +197,14 @@ app.post('/api/llm-customer', async (req, res) => {
       res.status(409).json({ error: 'No open negotiation' });
       return;
     }
-
     // Bounded context: only what the customer should know.
+    const context = buildCustomerContext(gameState, customer);
+
     const systemPrompt =
       'You are a customer in a pawnshop negotiation. Respond with JSON only: ' +
       '{message, action, offer}. Actions: counteroffer, accept, reject, walk_away. ' +
-      'Never promise to change game state directly — the engine validates everything.';
+      'Never promise to change game state directly — the engine validates everything. ' +
+      `Context: ${JSON.stringify(context)}`;
 
     const response = await adapter.getCustomerResponse(
       { systemPrompt, messages: [] },
