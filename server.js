@@ -3,9 +3,17 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
+import {
+  newGame,
+  serialize,
+  load,
+  validate,
+} from './lib/game.js';
+import { sellToShop, shopSellsItem } from './lib/transactions.js';
+
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const app = express();
-import { newGame, serialize, load, validate } from './lib/game.js';
+const PORT = process.env.PORT || 3000;
 
 // In-memory game state for the single-player session.
 let gameState = null;
@@ -23,6 +31,8 @@ function jsonState(res, state) {
 }
 
 app.use(express.json());
+
+app.use(express.static(join(__dirname, 'public')));
 
 app.post('/api/new-game', (_req, res) => {
   gameState = newGame();
@@ -57,9 +67,28 @@ app.post('/api/load', (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
-const PORT = process.env.PORT || 3000;
 
-app.use(express.static(join(__dirname, 'public')));
+app.post('/api/buy', (req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const { item, price, customerId } = req.body;
+    sellToShop(gameState, { item, price, customerId });
+    jsonState(res, gameState);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/sell', (req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const { itemId, price, buyer } = req.body;
+    shopSellsItem(gameState, { itemId, price, buyer });
+    jsonState(res, gameState);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 
 // Health endpoint for ops/load balancers.
 app.get('/api/health', (_req, res) => {
