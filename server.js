@@ -13,6 +13,7 @@ import {
 import { sellToShop, shopSellsItem } from './lib/transactions.js';
 import { advanceTick, closeShop, newDay } from './lib/ticks.js';
 import { assignCustomer, kickOut } from './lib/customers.js';
+import { createLLMAdapter } from './lib/llm-adapter.js';
 import {
   startNegotiation,
   validateAction,
@@ -174,6 +175,40 @@ app.post('/api/customer/kick', (req, res) => {
   try {
     const customer = kickOut(gameState);
     res.json({ customer });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// LLM-driven customer turn: build bounded context, call NIM, return a
+// validated structured response the client can apply via /api/negotiate/action.
+app.post('/api/llm-customer', async (req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const adapter = createLLMAdapter();
+    const customer = gameState.currentCustomer;
+    if (!customer) {
+      res.status(409).json({ error: 'No customer present' });
+      return;
+    }
+    const negotiation = gameState.negotiation;
+    if (!negotiation || negotiation.status !== 'open') {
+      res.status(409).json({ error: 'No open negotiation' });
+      return;
+    }
+
+    // Bounded context: only what the customer should know.
+    const systemPrompt =
+      'You are a customer in a pawnshop negotiation. Respond with JSON only: ' +
+      '{message, action, offer}. Actions: counteroffer, accept, reject, walk_away. ' +
+      'Never promise to change game state directly — the engine validates everything.';
+
+    const response = await adapter.getCustomerResponse(
+      { systemPrompt, messages: [] },
+      gameState,
+      negotiation
+    );
+    res.json({ customer: customer.name, ...response });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
