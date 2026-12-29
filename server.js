@@ -12,6 +12,14 @@ import {
 } from './lib/game.js';
 import { sellToShop, shopSellsItem } from './lib/transactions.js';
 import { advanceTick, closeShop, newDay } from './lib/ticks.js';
+import { assignCustomer, kickOut } from './lib/customers.js';
+import {
+  startNegotiation,
+  validateAction,
+  applyAction,
+  abandonNegotiation,
+  ACTIONS,
+} from './lib/negotiation.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const app = express();
@@ -108,6 +116,67 @@ app.post('/api/new-day', (req, res) => {
   if (!requireState(res)) return;
   newDay(gameState);
   res.json(serialize(gameState));
+});
+
+// Customer arrives and begins a visit.
+app.post('/api/customer/arrive', (req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const { customerId } = req.body;
+    const rng = getRNG(gameState);
+    const customer = assignCustomer(gameState, customerId, rng);
+    res.json({ customer });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Begin a negotiation with the current customer.
+app.post('/api/negotiate/start', (req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const { item, askingPrice } = req.body;
+    if (!gameState.currentCustomer) {
+      res.status(409).json({ error: 'No customer present' });
+      return;
+    }
+    const negotiation = startNegotiation(gameState, {
+      customerId: gameState.currentCustomer.id,
+      item,
+      askingPrice,
+    });
+    res.json({ negotiation });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Submit a structured negotiation action (LLM or player-proposed).
+app.post('/api/negotiate/action', (req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const { action, offer } = req.body;
+    const errors = validateAction(gameState, { action, offer });
+    if (errors.length) {
+      res.status(400).json({ error: 'Invalid action', details: errors });
+      return;
+    }
+    const result = applyAction(gameState, { action, offer });
+    res.json({ negotiation: result.negotiation, acquired: result.acquired });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Kick the current customer out.
+app.post('/api/customer/kick', (req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const customer = kickOut(gameState);
+    res.json({ customer });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // Health endpoint for ops/load balancers.
