@@ -10,8 +10,11 @@
 //   NIM_API_KEY=... node scripts/llm_vs_llm_playtest.js
 
 import { createLLMAdapter } from '../lib/llm-adapter.js';
+import { loadEnv } from '../lib/env.js';
+loadEnv();
 
-const BASE = 'http://localhost:3000/api';
+const PORT = process.env.PORT || 3000;
+const BASE = `http://localhost:${PORT}/api`;
 const MAX_TURNS = 40;          // bounded run length
 const MAX_TOTAL_COST_USD = 5.00; // cost ceiling (approx; NIM has no per-call cost exposed)
 let turnCost = 0;
