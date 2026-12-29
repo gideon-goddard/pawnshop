@@ -5,6 +5,58 @@ import { join } from 'node:path';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const app = express();
+import { newGame, serialize, load, validate } from './lib/game.js';
+
+// In-memory game state for the single-player session.
+let gameState = null;
+
+function requireState(res) {
+  if (!gameState) {
+    res.status(409).json({ error: 'No game in progress. Start a new game.' });
+    return false;
+  }
+  return true;
+}
+
+function jsonState(res, state) {
+  res.json(serialize(state));
+}
+
+app.use(express.json());
+
+app.post('/api/new-game', (_req, res) => {
+  gameState = newGame();
+  const errors = validate(gameState);
+  if (errors.length) {
+    res.status(500).json({ error: 'Failed to initialize game', details: errors });
+    return;
+  }
+  jsonState(res, gameState);
+});
+
+app.get('/api/game', (_req, res) => {
+  if (!requireState(res)) return;
+  jsonState(res, gameState);
+});
+
+app.post('/api/save', (_req, res) => {
+  if (!requireState(res)) return;
+  res.json(serialize(gameState));
+});
+
+app.post('/api/load', (req, res) => {
+  try {
+    gameState = load(req.body);
+    const errors = validate(gameState);
+    if (errors.length) {
+      res.status(400).json({ error: 'Invalid save state', details: errors });
+      return;
+    }
+    jsonState(res, gameState);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 const PORT = process.env.PORT || 3000;
 
 app.use(express.static(join(__dirname, 'public')));
