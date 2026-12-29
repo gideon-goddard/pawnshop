@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pawnshop</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>Pawnshop</h1>
+      <div id="shop-status">
+        <span id="cash">Cash: $0</span>
+        <span id="day">Day: 1</span>
+        <span id="ticks">Ticks: 0</span>
+        <span id="rent">Rent: $0</span>
+      </div>
+    </header>
+
+    <main>
+      <aside id="inventory">
+        <h2>Inventory</h2>
+        <div id="demand-indicators" class="panel"></div>
+        <div id="inventory-list" class="panel"></div>
+      </aside>
+
+      <section id="conversation">
+        <div id="customer-info">
+          <span id="customer-name"></span>
+          <span id="customer-state"></span>
+        </div>
+        <div id="transcript"></div>
+        <form id="input-form">
+          <input id="message-input" type="text" placeholder="Say something..." />
+          <button type="submit">Send</button>
+          <button type="button" id="kick-btn">Kick out</button>
+        </form>
+      </section>
+    </main>
+
+    <aside id="controls">
+      <h2>Save / Load</h2>
+      <div class="button-row">
+        <button id="new-game">New game</button>
+        <button id="export-save">Export save</button>
+      </div>
+      <div class="button-row">
+        <input id="import-file" type="file" accept=".json" />
+        <button id="import-save">Import save</button>
+      </div>
+    </aside>
+  </div>
+
+  <script src="js/app.js" type="module"></script>
+</body>
+</html>
