@@ -60,6 +60,8 @@ async function fetchLogs() {
 }
 
 let itemValues = []; // {id, color, shape, acquisitionPrice, resaleValue, margin}
+let negotiationValue = null; // {value, margin, offer, item}
+let negotiationValueKey = null; // item id + current offer, to avoid refetch/render loop
 
 async function fetchValues() {
   if (!state) return;
@@ -71,13 +73,23 @@ async function fetchValues() {
   }
 }
 
-let negotiationValue = null; // {value, margin, offer, item}
 
 async function fetchNegotiationValue() {
   if (!state) return;
+  const neg = state.negotiation;
+  if (!neg || neg.status !== 'open' || !neg.item) {
+    negotiationValue = null;
+    negotiationValueKey = null;
+    return;
+  }
+  const key = `${neg.item.id}:${neg.currentOffer}`;
+  if (key === negotiationValueKey) return; // already have this value
+  negotiationValueKey = key;
   try {
     const d = await api('/negotiation/value', {}, 0);
     negotiationValue = d && d.value != null ? d : null;
+    // Re-render once the value loads so the margin appears on the first offer.
+    render();
   } catch (_) {
     // Optional diagnostics.
   }
