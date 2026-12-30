@@ -504,10 +504,22 @@ app.post('/api/player/message', async (req, res) => {
       { maxTokens: 160, temperature: 0.1 }
     );
     log(`LLM parse: ${Date.now() - parseStart}ms`);
-    const rawParsed = adapter.parseStructuredResponse(rawText);
+    let rawParsed = adapter.parseStructuredResponse(rawText);
+    // Unambiguous acceptance language is forced to accept server-side so a
+    // customer's offer can never be rejected by an LLM misclassification
+    // (e.g. "okay" / "deal" parsed as reject). It still routes through
+    // pendingConfirm so the player explicitly confirms before buying.
+    const ACCEPT_WORDS = /^\s*(ok(ay)?|deal|yes|yea|yeah|yep|i accept|i'll take it|i will take it|sounds good|alright|fine|done|sold|take it)\s*[.!]?\s*$/i;
+    if (ACCEPT_WORDS.test(message)) {
+      rawParsed = {
+        ...(rawParsed || {}),
+        message,
+        action: ACTIONS.ACCEPT,
+        offer: negotiation.currentOffer,
+      };
+    }
 
-    // Fallback extraction runs BEFORE validation so lowballs/accepts aren't
-    // rejected when the LLM omits a numeric offer.
+
     let rawOffer = normalizeOffer(rawParsed?.offer);
     if ((rawParsed?.action === ACTIONS.COUNTEROFFER || rawParsed?.action === ACTIONS.ACCEPT) && rawOffer === null) {
       const match = message.match(/\$\s*(\d+(?:\.\d+)?)/) || message.match(/\b(\d+(?:\.\d+)?)\b/);
