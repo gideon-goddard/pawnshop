@@ -142,6 +142,12 @@ async function newGame() {
     pendingRetryMessage = null;
     pendingCustomerRetry = false;
     lastError = null;
+    // Reset hands-free voice/timer state so the fresh game starts clean.
+    voiceAutoKey = null;
+    voiceListening = false;
+    voice = null;
+    advanceTimer = null;
+    arriveTimer = null;
     addChat('System', 'New game started.', 'system');
   } catch (err) {
     lastError = err.message;
