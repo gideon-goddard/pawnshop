@@ -618,13 +618,19 @@ function renderError() {
   if (!banner) return;
   if (lastError) {
     banner.style.display = 'block';
-    banner.textContent = lastError;
+    banner.textContent = lastError + ' <button id="voice-perm-reset" style="margin-left:.4em; white-space:nowrap">Reset voice permissions</button>';
   } else {
     banner.style.display = 'none';
     banner.textContent = '';
   }
 }
 
+
+// Voice-perm-reset button handler: clears Chrome's stored mic permission so the page can prompt again on reload.
+document.getElementById('voice-perm-reset')?.addEventListener('click', () => {
+  localStorage.removeItem('voice-perm-granted');
+  window.location.reload();
+});
 function render() {
   mountShell();
   renderError();
