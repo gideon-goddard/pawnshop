@@ -5,15 +5,18 @@ const API_BASE = '';
 let state = null;
 let lastError = null;
 let serverLogs = [];
-let chat = []; // {who, text, role} player/customer/system chat messages
+let chat = []; // {who, text, role} player/customer/chat messages
 let sending = false;
+let pendingRetryMessage = null;
+let pendingCustomerRetry = false;
 let voice = null; // SpeechRecognition instance
 let voiceListening = false;
 let voiceSupported = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 let autoVoice = voiceSupported; // hands-free: start listening on every player turn
 let voiceAutoKey = null; // negotiation item+offer we already auto-started for
+let advanceTimer = null; // debounced leave-customer timer
+let arriveTimer = null; // debounced arrive-customer timer
 let shellMounted = false;
-
 function $(id) { return document.getElementById(id); }
 
 async function api(path, { method = 'GET', body } = {}, retries = 3) {
