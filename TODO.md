@@ -15,7 +15,7 @@
 11. Whole-game deterministic playthrough — DONE
 12. LLM-versus-LLM behavioral playtest — COMPLETE (live run vs NIM succeeded)
 
-Total unit tests: 111 pass, 0 failures (npm test).
+Total unit tests: 117 pass, 0 failures (npm test).
 
 ## Features added this session (2026-12-29)
 
@@ -32,7 +32,7 @@ Total unit tests: 111 pass, 0 failures (npm test).
 
 ## Next session — FIRST THING TO FIX
 
-**Bug: text input stops working after sending.** After typing a message and hitting Send, the input/text box becomes unresponsive on subsequent tries. Likely cause: the `sending` flag in `public/js/app.js` `sendPlayerMessage()` isn't resetting, or `render()` leaves the input/button `disabled` permanently. Verify by typing → sending → trying to type again in the browser. Fix the `sending`/`disabled` toggle logic in `sendPlayerMessage()` and `render()` so the input is always re-enabled after the response comes back.
+Verified fixed: input submit listener no longer accumulates (`submitHandler` removed/re-added per render) and `sending` resets in `finally`. Open negotiations continue past the daily allowance (`canType` in render()). Remaining first-thing checks: open-negotiation flow after allowance exhaustion and buyback-through-negotiation polish.
 
 ## To resume work
 
@@ -40,7 +40,7 @@ Total unit tests: 111 pass, 0 failures (npm test).
 cp .env.example .env
 # fill in NIM_API_KEY in .env
 npm start          # server on http://0.0.0.0:3331 (or PORT from .env)
-npm test           # run 111 unit tests
+npm test           # run 117 unit tests
 open http://localhost:3331 (or your Tailscale IP:PORT from another device)
 ```
 

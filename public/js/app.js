@@ -400,6 +400,29 @@ function render() {
   $('day').textContent = `Day: ${state.day}`;
   $('ticks').textContent = `Ticks: ${state.ticks}`;
   $('rent').textContent = `Rent: $${state.rent}`;
+  // Demand indicators — per-attribute current demand (README §3).
+  const di = $('demand-indicators');
+  if (di) {
+    const rows = [];
+    for (const ref of Object.keys(state.market?.demand || {})) {
+      const [kind, id] = ref.split(':');
+      rows.push(`<div style="font-size:0.75rem;">${emojiOf(kind, id)} ${id}: ${state.market.demand[ref]}</div>`);
+    }
+    di.innerHTML = '<strong>Demand</strong><div style="font-size:0.65rem;color:var(--muted);margin-top:0.25rem;">' + rows.join('') + '</div>';
+  }
+
+  // Inventory list — derived from individual item records (README §3).
+  const il = $('inventory-list');
+  if (il) {
+    if (!state.inventory || state.inventory.length === 0) {
+      il.innerHTML = '<strong>Inventory</strong><div style="font-size:0.75rem;color:var(--muted);margin-top:0.25rem;">(empty)</div>';
+    } else {
+      const items = state.inventory.map((item) => {
+        return `<div style="font-size:0.75rem;margin:0.25rem 0;">${formatItem(item)}</div>`;
+      }).join('');
+      il.innerHTML = `<strong>Inventory</strong> (${state.inventory.length})<div style="font-size:0.65rem;color:var(--muted);margin-top:0.25rem;">${items}</div>`;
+    }
+  }
 
   // Customer info.
   const nameEl = $('customer-name');
@@ -430,8 +453,11 @@ function render() {
   custInfo.id = 'customer-details';
 
   const interactive = !(state.closed || state.bankrupt) && state.ticks < state.dailyAllowance;
-  // Enable input only when there's an open negotiation and it's the player's turn.
-  $('message-input').disabled = !(interactive && cust && neg && neg.status === 'open' && neg.turn === 'player');
+  // An open negotiation continues even after the daily allowance is exhausted
+  // (README §4). The input stays enabled while it's the player's turn regardless
+  // of allowance; only starting brand-new interactions requires allowance.
+  const canType = !(state.closed || state.bankrupt) && cust && neg && neg.status === 'open' && neg.turn === 'player';
+  $('message-input').disabled = !canType;
 
   if (cust && !neg) {
     const itemLine = cust.offeringItem

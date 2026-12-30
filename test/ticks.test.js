@@ -13,7 +13,7 @@ import { TUNING } from '../lib/tuning.js';
 
 test('advanceTick consumes allowance and returns liquidation report', (t) => {
   const state = newGame(1);
-  const rng = { nextFloat: () => 0.99, getState: () => 0 }; // never triggers sale
+  const rng = { nextFloat: () => 0.99, nextInt: () => 0, getState: () => 0 }; // never triggers sale
   const report = advanceTick(state, rng);
   assert.equal(state.ticks, 1);
   assert.equal(state.allowanceUsed, 1);
@@ -25,7 +25,7 @@ test('liquidationOpportunity does not sell when rng fails', (t) => {
   const state = newGame(1);
   addItem(state, { color: 'GREEN', shape: 'CUBE', acquisitionPrice: 5 });
   const before = [...state.inventory];
-  const rng = { nextFloat: () => 1.0, getState: () => 0 }; // never buy
+  const rng = { nextFloat: () => 1.0, nextInt: () => 0, getState: () => 0 }; // never buy
   const result = liquidationOpportunity(state, rng);
   assert.equal(result.sold, false);
   assert.equal(state.inventory.length, before.length);

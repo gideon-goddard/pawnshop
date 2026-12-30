@@ -8,6 +8,7 @@ import {
   isBankrupt,
   ticksRemaining,
   canInteract,
+  sanitizeForClient,
 } from '../lib/game.js';
 import { TUNING } from '../lib/tuning.js';
 import { allAttributeRefs } from '../lib/attributes.js';
@@ -83,6 +84,26 @@ test('serialize does not carry internal runtime fields', (t) => {
   const saved = serialize(state);
   assert.ok(!('_rng' in saved));
   assert.ok(!('_nextItemId' in saved));
+});
+
+test('sanitizeForClient strips private customer fields from browser state', (t) => {
+  const state = newGame(1);
+  state.customers[0].privateInventory = [{ id: 'item-1', color: 'GREEN', shape: 'CUBE', acquisitionPrice: 5 }];
+  state.customers[0].financialSituation = 'desperate';
+  state.customers[0].memories = [{ type: 'player_action', action: 'counteroffer' }];
+  state.customers[0].beliefs = [{ content: 'player is rich', confidence: 0.8 }];
+  state.customers[0].history = [{ type: 'visit', day: 1 }];
+
+  const safe = sanitizeForClient(state);
+  const cust = safe.customers[0];
+  assert.ok(!('privateInventory' in cust));
+  assert.ok(!('financialSituation' in cust));
+  assert.ok(!('memories' in cust));
+  assert.ok(!('beliefs' in cust));
+  assert.ok(!('history' in cust));
+  // Non-private fields remain.
+  assert.equal(cust.id, state.customers[0].id);
+  assert.equal(cust.name, state.customers[0].name);
 });
 
 test('load rejects malformed saves', (t) => {

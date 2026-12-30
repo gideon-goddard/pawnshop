@@ -12,6 +12,7 @@ import {
   load,
   validate,
   getRNG,
+  sanitizeForClient,
 } from './lib/game.js';
 import { sellToShop, shopSellsItem, customerBuys } from './lib/transactions.js';
 import { advanceTick, closeShop, newDay } from './lib/ticks.js';
@@ -51,7 +52,7 @@ function requireState(res) {
   return true;
 }
 
-function runCustomerTurn(state, res) {
+function runCustomerTurn(state, res, playerMessage = '') {
   const customer = state.currentCustomer;
   if (!customer) {
     res.status(409).json({ error: 'No customer present' });
@@ -72,12 +73,14 @@ function runCustomerTurn(state, res) {
 
   const adapter = createLLMAdapter();
   adapter
-    .getCustomerResponse({ systemPrompt, messages: [] }, state, negotiation)
+    .getCustomerResponse({ systemPrompt, messages: playerMessage
+      ? [{ role: 'user', content: playerMessage }]
+      : [] }, state, negotiation)
     .then((response) => {
       const result = applyAction(state, { action: response.action, offer: response.offer });
       const tick = advanceTick(state, getRNG(state));
       res.json({
-        state: serialize(state),
+        state: sanitizeForClient(state),
         customer: customer.name,
         negotiation: result.negotiation,
         acquired: result.acquired,
@@ -91,7 +94,7 @@ function runCustomerTurn(state, res) {
   return true;
 }
 function jsonState(res, state) {
-  res.json(serialize(state));
+  res.json(sanitizeForClient(state));
 };
 
 const app = express();
@@ -118,7 +121,7 @@ app.get('/api/game', (_req, res) => {
 
 app.post('/api/save', (_req, res) => {
   if (!requireState(res)) return;
-  res.json(serialize(gameState));
+  res.json(sanitizeForClient(gameState));
 });
 
 app.post('/api/load', (req, res) => {
@@ -161,19 +164,19 @@ app.post('/api/tick', (req, res) => {
   if (!requireState(res)) return;
   const rng = getRNG(gameState);
   const report = advanceTick(gameState, rng);
-  res.json({ state: serialize(gameState), liquidation: report.liquidation });
+  res.json({ state: sanitizeForClient(gameState), liquidation: report.liquidation });
 });
 
 app.post('/api/close-day', (req, res) => {
   if (!requireState(res)) return;
   const result = closeShop(gameState);
-  res.json({ ...result, state: serialize(gameState) });
+  res.json({ ...result, state: sanitizeForClient(gameState) });
 });
 
 app.post('/api/new-day', (req, res) => {
   if (!requireState(res)) return;
   newDay(gameState);
-  res.json(serialize(gameState));
+  res.json(sanitizeForClient(gameState));
 });
 
 // Wait for a customer: business is slow, so waiting consumes a random number
@@ -189,7 +192,7 @@ app.post('/api/customer/wait', (req, res) => {
       reports.push(advanceTick(gameState, rng));
     }
     log('wait: ' + ticksToWait + ' ticks');
-    res.json({ state: serialize(gameState), waitedTicks: ticksToWait, liquidations: reports });
+    res.json({ state: sanitizeForClient(gameState), waitedTicks: ticksToWait, liquidations: reports });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -206,7 +209,7 @@ app.post('/api/customer/arrive', (req, res) => {
     assignCustomer(gameState, customerId, rng);
     // Open the negotiation right away — no separate "start" step needed.
     startNegotiation(gameState);
-    res.json({ state: serialize(gameState), negotiation: gameState.negotiation });
+    res.json({ state: sanitizeForClient(gameState), negotiation: gameState.negotiation });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -223,7 +226,7 @@ app.post('/api/negotiate/action', (req, res) => {
     }
     const result = applyAction(gameState, { action, offer });
     res.json({
-      state: serialize(gameState),
+      state: sanitizeForClient(gameState),
       negotiation: result.negotiation,
       acquired: result.acquired,
     });
@@ -245,7 +248,7 @@ app.post('/api/negotiate/start', (req, res) => {
       item: gameState.currentCustomer.offeringItem,
       askingPrice: gameState.currentCustomer.askingPrice,
     });
-    res.json({ state: serialize(gameState), negotiation });
+    res.json({ state: sanitizeForClient(gameState), negotiation });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -261,7 +264,7 @@ app.post('/api/customer/kick', (req, res) => {
       return;
     }
     gameState.pendingConfirm = { type: 'kick', customerId: gameState.currentCustomer.id };
-    res.json({ state: serialize(gameState), pendingConfirm: gameState.pendingConfirm });
+    res.json({ state: sanitizeForClient(gameState), pendingConfirm: gameState.pendingConfirm });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -281,7 +284,7 @@ app.post('/api/confirm', (req, res) => {
     gameState.pendingConfirm = null;
     if (action === 'kick') {
       kickOut(gameState);
-      res.json({ state: serialize(gameState), confirmed: 'kick' });
+      res.json({ state: sanitizeForClient(gameState), confirmed: 'kick' });
     } else if (action === 'accept') {
       const negotiation = gameState.negotiation;
       if (!negotiation || negotiation.status !== 'open') {
@@ -291,7 +294,7 @@ app.post('/api/confirm', (req, res) => {
       const result = applyAction(gameState, { action: ACTIONS.ACCEPT, offer: negotiation.currentOffer });
       const tick = advanceTick(gameState, getRNG(gameState));
       res.json({
-        state: serialize(gameState),
+        state: sanitizeForClient(gameState),
         confirmed: 'accept',
         negotiation: result.negotiation,
         acquired: result.acquired,
@@ -309,7 +312,7 @@ app.post('/api/confirm', (req, res) => {
 app.post('/api/cancel', (req, res) => {
   if (!requireState(res)) return;
   gameState.pendingConfirm = null;
-  res.json({ state: serialize(gameState) });
+  res.json(sanitizeForClient(gameState));
 });
 
 // Customer buys an item the shop owns (buyback). Engine validates via
@@ -324,7 +327,7 @@ app.post('/api/customer/buyback', (req, res) => {
       return;
     }
     const result = customerBuys(gameState, { itemId, offer, customerId: customer });
-    res.json({ state: serialize(gameState), bought: result.item, price: result.price });
+    res.json({ state: sanitizeForClient(gameState), bought: result.item, price: result.price });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -335,7 +338,8 @@ app.post('/api/customer/buyback', (req, res) => {
 // (response includes resulting negotiation state).
 app.post('/api/llm-customer', async (_req, res) => {
   if (!requireState(res)) return;
-  runCustomerTurn(gameState, res);
+  const { playerMessage } = _req.body || {};
+  runCustomerTurn(gameState, res, playerMessage);
 });
 
 // Player free-text message: parse intent as a structured negotiation action,
@@ -356,6 +360,11 @@ app.post('/api/player/message', async (req, res) => {
       res.status(409).json({ error: 'No open negotiation' });
       return;
     }
+    if (negotiation.turn !== 'player') {
+      res.status(409).json({ error: 'It is not the player turn', expectedTurn: negotiation.turn });
+      return;
+    }
+
     // the four engine actions. Never change state directly.
     const adapter = createLLMAdapter();
     const customer = gameState.currentCustomer;
@@ -396,7 +405,7 @@ app.post('/api/player/message', async (req, res) => {
         offer: offer ?? negotiation.currentOffer,
       };
       res.json({
-        state: serialize(gameState),
+        state: sanitizeForClient(gameState),
         player: { message, ...parsed },
         negotiation: gameState.negotiation,
         pendingConfirm: gameState.pendingConfirm,
@@ -427,7 +436,7 @@ app.post('/api/player/message', async (req, res) => {
     // Customer turn: LLM responds to the player's action.
     let customerResponse = null;
     if (gameState.negotiation && gameState.negotiation.status === 'open') {
-      const custResponse = await runCustomerTurnAsync(gameState);
+      const custResponse = await runCustomerTurnAsync(gameState, message);
       customerResponse = custResponse;
       // Remember what the customer said this visit.
       addMemory(rosterEntry, {
@@ -440,7 +449,7 @@ app.post('/api/player/message', async (req, res) => {
     }
 
     res.json({
-      state: serialize(gameState),
+      state: sanitizeForClient(gameState),
       player: { message, ...parsed },
       negotiation: result.negotiation,
       acquired: result.acquired,
@@ -454,7 +463,7 @@ app.post('/api/player/message', async (req, res) => {
 
 // Async variant of runCustomerTurn that returns the response instead of
 // sending it over HTTP, used as the customer half of a player message turn.
-async function runCustomerTurnAsync(state) {
+async function runCustomerTurnAsync(state, playerMessage = '') {
   const customer = state.currentCustomer;
   const negotiation = state.negotiation;
   if (!customer || !negotiation || negotiation.status !== 'open') {
@@ -468,8 +477,17 @@ async function runCustomerTurnAsync(state) {
     'Never counteroffer above your own asking price — the engine will clamp it anyway. ' +
     `Context: ${JSON.stringify(context)}`;
   const adapter = createLLMAdapter();
+  if (negotiation.turn !== 'customer') {
+    throw new Error('It is not the customer turn');
+  }
+
   const response = await adapter.getCustomerResponse(
-    { systemPrompt, messages: [] },
+    {
+      systemPrompt,
+      messages: playerMessage
+        ? [{ role: 'user', content: playerMessage }]
+        : [],
+    },
     state,
     negotiation
   );

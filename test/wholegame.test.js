@@ -9,9 +9,9 @@ import { addItem, inventorySummary } from '../lib/inventory.js';
 import { createDummyCustomer } from '../lib/dummy-customer.js';
 
 // Force a liquidation sale every tick (rng.nextFloat() = 0).
-const FORCE_SALE_RNG = { nextFloat: () => 0, getState: () => 0 };
+const FORCE_SALE_RNG = { nextFloat: () => 0, nextInt: () => 0, getState: () => 0 };
 // Force no liquidation sale (rng.nextFloat() = 1).
-const NO_SALE_RNG = { nextFloat: () => 1, getState: () => 0 };
+const NO_SALE_RNG = { nextFloat: () => 1, nextInt: () => 0, getState: () => 0 };
 
 function runDay1(seed) {
   const state = newGame(seed);

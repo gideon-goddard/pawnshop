@@ -11,10 +11,10 @@ Do not use this file as a substitute for TODO.md. The roadmap belongs in TODO.md
 Current Status
 
 Phase: Milestone 12 complete (LLM-versus-LLM behavioral playtest)
-Implementation status: All 12 milestones complete
+Implementation status: All 12 milestones complete; stability hardening in progress
 Last updated: 2026-12-29
 
-The game concept and product specification are documented in README.md. All 12 implementation milestones from README §12 are complete.
+The game concept and product specification are documented in README.md. All 12 implementation milestones from README §12 are complete. Five previously-failing tests now pass; privacy hardening and frontend rendering fixes applied.
 
 ⸻
 
@@ -77,7 +77,7 @@ Development Log
   - scripts/llm_vs_llm_playtest.js: throwaway playtest harness (bounded turns, cost cap, records model IDs/prompt versions/seeds/logs/outcomes)
   - LIVE RUN against NVIDIA NIM succeeded: customer and player LLM dialogue loop worked end-to-end. Hit NIM 429 rate limit on 3rd call, handled gracefully.
 
-Tests: 111 unit tests pass (npm test). 0 failures.
+Tests: 117 unit tests pass (npm test). 0 failures.
 
 ⸻
 
@@ -95,7 +95,9 @@ Decisions and Changes
 ⸻
 
 Known Issues
-* None open.
+* Buyback (/api/customer/buyback) calls customerBuys/shopSellsItem directly rather than routing through the negotiation state machine — functional and engine-validated, but bypasses negotiation turn order (issue #10).
+* /api/llm-customer route previously returned unsanitized state containing private customer fields; fixed via sanitizeForClient (issue #7).
+* Input disabled during an open negotiation once the daily allowance is exhausted; fixed via canType in render() (issue #12).
 
 ⸻
 

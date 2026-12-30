@@ -91,45 +91,50 @@ async function run() {
       conversation.push({ turn, who: 'system', text: `${state.currentCustomer.name} arrived.` });
     }
 
+    const negotiation = state.negotiation;
+    const open = negotiation && negotiation.status === 'open';
+
     // Start a negotiation if none open.
-    if (!state.negotiation || state.negotiation.status !== 'open') {
-      const cust = state.currentCustomer;
-      const started = await api('/negotiate/start', {
-        method: 'POST',
-        body: { item: cust.offeringItem, askingPrice: cust.askingPrice },
-      });
-      state = started.state;
+    if (!open) {
+      if (state.currentCustomer) {
+        const cust = state.currentCustomer;
+        const started = await api('/negotiate/start', {
+          method: 'POST',
+          body: { item: cust.offeringItem, askingPrice: cust.askingPrice },
+        });
+        state = started.state;
+        conversation.push({
+          turn, who: 'system',
+          text: `Negotiation started: ${cust.offeringItem.color} ${cust.offeringItem.shape} asking $${cust.askingPrice}`,
+        });
+      }
+      // If still no open negotiation (e.g. visit ended), tick and continue.
+      const ticked = await api('/tick', { method: 'POST' });
+      state = ticked.state;
+      if (state.bankrupt) { bankrupt = true; break; }
+      continue;
+    }
+
+    // Respect the negotiation state machine's turn.
+    if (negotiation.turn === 'customer') {
+      // Customer turn (LLM).
+      const custSys = customerSystemPrompt(state, state.negotiation);
+      let custResponse;
+      try {
+        custResponse = await callModel(custSys, []);
+        turnCost += 0.002;
+      } catch (err) {
+        conversation.push({ turn, who: 'error', text: `Customer LLM error: ${err.message}` });
+        break;
+      }
       conversation.push({
-        turn, who: 'system',
-        text: `Negotiation started: ${cust.offeringItem.color} ${cust.offeringItem.shape} asking $${cust.askingPrice}`,
+        turn, who: 'customer', name: state.currentCustomer.name,
+        text: custResponse.message, action: custResponse.action, offer: custResponse.offer,
       });
-    }
-
-    // Customer turn (LLM).
-    const custSys = customerSystemPrompt(state, state.negotiation);
-    let custResponse;
-    try {
-      custResponse = await callModel(custSys, []);
-      turnCost += 0.002; // rough placeholder
-    } catch (err) {
-      conversation.push({ turn, who: 'error', text: `Customer LLM error: ${err.message}` });
-      break;
-    }
-    conversation.push({
-      turn, who: 'customer', name: state.currentCustomer.name,
-      text: custResponse.message, action: custResponse.action, offer: custResponse.offer,
-    });
-
-    if (custResponse.action === 'accept') {
-      // Player accepts customer's offer.
-      const result = await api('/negotiate/action', {
-        method: 'POST',
-        body: { action: 'accept', offer: custResponse.offer },
-      });
-      state = result.state;
-      conversation.push({ turn, who: 'player', text: `Accepted customer's offer of $${custResponse.offer}`, action: 'accept', offer: custResponse.offer });
-    } else if (custResponse.action === 'counteroffer') {
-      // Player responds (LLM).
+      state = await applyCustomerAction(state, custResponse, conversation, turn);
+    } else {
+      // Player turn (LLM) — player responds to the customer's asking/offer.
+      const cust = state.currentCustomer;
       const playerSys = playerSystemPrompt(state, state.negotiation);
       let playerResponse;
       try {
@@ -143,35 +148,11 @@ async function run() {
         turn, who: 'player',
         text: playerResponse.message, action: playerResponse.action, offer: playerResponse.offer,
       });
-      if (playerResponse.action === 'accept') {
-        const result = await api('/negotiate/action', {
-          method: 'POST',
-          body: { action: 'accept', offer: playerResponse.offer },
-        });
-        state = result.state;
-        conversation.push({ turn, who: 'system', text: `Trade executed: shop bought item for $${playerResponse.offer}` });
-      } else if (playerResponse.action === 'counteroffer') {
-        const result = await api('/negotiate/action', {
-          method: 'POST',
-          body: { action: 'counteroffer', offer: playerResponse.offer },
-        });
-        state = result.state;
-      } else if (playerResponse.action === 'reject') {
-        await api('/negotiate/action', { method: 'POST', body: { action: 'reject' } });
-        state = await api('/game');
-        conversation.push({ turn, who: 'system', text: 'Player rejected customer\'s counteroffer.' });
-      }
-    } else if (custResponse.action === 'reject') {
-      await api('/negotiate/action', { method: 'POST', body: { action: 'reject' } });
-      state = await api('/game');
-      conversation.push({ turn, who: 'system', text: 'Customer rejected.' });
-    } else if (custResponse.action === 'walk_away') {
-      await api('/negotiate/action', { method: 'POST', body: { action: 'walk_away' } });
-      state = await api('/game');
-      conversation.push({ turn, who: 'system', text: 'Customer walked away.' });
+      state = await applyPlayerAction(state, playerResponse, conversation, turn);
     }
 
-    // Tick.
+    // Tick after each resolved action (one player message + one customer response = two ticks normally,
+    // but this harness resolves one action per turn then ticks once).
     const ticked = await api('/tick', { method: 'POST' });
     state = ticked.state;
     if (ticked.liquidation?.sold) {
@@ -187,7 +168,7 @@ async function run() {
       break;
     }
 
-    if (turnCost * 1000 > MAX_TOTAL_COST_USD * 1000) {
+    if (turnCost > MAX_TOTAL_COST_USD) {
       conversation.push({ turn, who: 'system', text: 'Cost cap reached — stopping.' });
       break;
     }
@@ -210,6 +191,57 @@ async function run() {
   }
 }
 
+// Apply a customer action and return updated state.
+async function applyCustomerAction(state, resp, conversation, turn) {
+  const { action, offer } = resp;
+  if (action === 'accept') {
+    const result = await api('/negotiate/action', {
+      method: 'POST',
+      body: { action: 'accept', offer },
+    });
+    state = result.state;
+    conversation.push({ turn, who: 'player', text: `Accepted customer's offer of $${offer}`, action: 'accept', offer });
+  } else if (action === 'counteroffer') {
+    const result = await api('/negotiate/action', {
+      method: 'POST',
+      body: { action: 'counteroffer', offer },
+    });
+    state = result.state;
+  } else if (action === 'reject') {
+    await api('/negotiate/action', { method: 'POST', body: { action: 'reject' } });
+    state = await api('/game');
+    conversation.push({ turn, who: 'system', text: 'Customer rejected.' });
+  } else if (action === 'walk_away') {
+    await api('/negotiate/action', { method: 'POST', body: { action: 'walk_away' } });
+    state = await api('/game');
+    conversation.push({ turn, who: 'system', text: 'Customer walked away.' });
+  }
+  return state;
+}
+
+// Apply a player action and return updated state.
+async function applyPlayerAction(state, resp, conversation, turn) {
+  const { action, offer } = resp;
+  if (action === 'accept') {
+    const result = await api('/negotiate/action', {
+      method: 'POST',
+      body: { action: 'accept', offer },
+    });
+    state = result.state;
+    conversation.push({ turn, who: 'system', text: `Trade executed: shop bought item for $${offer}` });
+  } else if (action === 'counteroffer') {
+    const result = await api('/negotiate/action', {
+      method: 'POST',
+      body: { action: 'counteroffer', offer },
+    });
+    state = result.state;
+  } else if (action === 'reject') {
+    await api('/negotiate/action', { method: 'POST', body: { action: 'reject' } });
+    state = await api('/game');
+    conversation.push({ turn, who: 'system', text: 'Player rejected customer\'s counteroffer.' });
+  }
+  return state;
+}
 run().catch((err) => {
   console.error('PLAYTEST FAILED:', err.message);
   process.exit(1);
