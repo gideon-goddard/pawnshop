@@ -2,6 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { newGame, serialize, load, validate } from '../lib/game.js';
 import { addItem } from '../lib/inventory.js';
+import { getRNG } from '../lib/game.js';
+import { assignCustomer } from '../lib/customers.js';
+import { startNegotiation, applyAction, ACTIONS } from '../lib/negotiation.js';
 
 test('serialize round-trip preserves full state including economyParameters and modelConfig', (t) => {
   const state = newGame(42);
@@ -114,4 +117,33 @@ test('serialize excludes runtime-only fields', (t) => {
   const saved = serialize(state);
   assert.ok(!('_rng' in saved));
   assert.ok(!('_nextItemId' in saved));
+});
+
+test('save/load preserves in-flight negotiation (currentCustomer + negotiation)', (t) => {
+  const state = newGame(42);
+  const rng = getRNG(state);
+  assignCustomer(state, undefined, rng);
+  startNegotiation(state);
+  applyAction(state, { action: ACTIONS.COUNTEROFFER, offer: 10 });
+
+  assert.ok(state.currentCustomer, 'customer present');
+  assert.ok(state.negotiation, 'negotiation open');
+  const asking = state.negotiation.askingPrice;
+
+  const saved = serialize(state);
+  assert.ok(saved.currentCustomer, 'save carries currentCustomer');
+  assert.ok(saved.negotiation, 'save carries negotiation');
+  assert.equal(saved.negotiation.status, 'open');
+  assert.equal(saved.negotiation.playerOffer, 10);
+
+  const loaded = load(saved);
+  assert.deepEqual(validate(loaded), [], 'loaded state validates');
+  assert.ok(loaded.currentCustomer, 'loaded currentCustomer present');
+  assert.equal(loaded.currentCustomer.id, state.currentCustomer.id);
+  assert.ok(loaded.negotiation, 'loaded negotiation present');
+  assert.equal(loaded.negotiation.status, 'open');
+  assert.equal(loaded.negotiation.playerOffer, 10);
+  assert.equal(loaded.negotiation.askingPrice, asking);
+  // Economy continues deterministically after load.
+  assert.equal(loaded.rngState, state.rngState);
 });

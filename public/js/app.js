@@ -5,22 +5,49 @@ const API_BASE = '';
 
 let state = null;
 let lastError = null;
+let serverLogs = []; // server-side diagnostic log buffer for diagnostics panel
+let chat = []; // {who, text, role} player/customer chat messages shown in transcript
+let submitHandler = null; // stable reference so listeners don't accumulate
 
 function $(id) { return document.getElementById(id); }
 
-// ---------- API ----------
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body } = {}, retries = 3) {
   const opts = { method };
   if (body) {
     opts.headers = { 'Content-Type': 'application/json' };
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch(`${API_BASE}/api${path}`, opts);
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || `Request failed: ${res.status}`);
+  let delay = 1000;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(`${API_BASE}/api${path}`, opts);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: res.statusText }));
+        const status = res.status;
+        const retryable = status === 429 || (status >= 500 && status < 600);
+        if (retryable && attempt < retries) {
+          await new Promise((r) => setTimeout(r, delay));
+          delay = Math.min(delay * 2, 8000);
+          continue;
+        }
+        throw new Error(err.error || `Request failed: ${status}`);
+      }
+      return res.json();
+    } catch (err) {
+      if (attempt >= retries) throw err;
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(delay * 2, 8000);
+    }
   }
-  return res.json();
+}
+
+async function fetchLogs() {
+  try {
+    const d = await api('/logs');
+    serverLogs = d && d.logs ? d.logs : [];
+  } catch (_) {
+    // ignore; logs are optional diagnostics
+  }
 }
 
 async function loadGame() {
@@ -29,6 +56,7 @@ async function loadGame() {
   } catch (err) {
     state = null; // no game yet
   }
+  await fetchLogs();
   render();
 }
 
@@ -39,6 +67,7 @@ async function newGame() {
   } catch (err) {
     lastError = err.message;
   }
+  await fetchLogs();
   render();
 }
 
@@ -79,28 +108,25 @@ async function setState(result) {
 
 async function arriveCustomer() {
   try {
-    setState(await api('/customer/arrive', { method: 'POST' }));
+    // Waiting for a customer consumes a random number of ticks when business is slow.
+    setState(await api('/customer/wait', { method: 'POST' }));
+    const waitResult = await api('/customer/arrive', { method: 'POST' });
+    setState(waitResult);
+    // If the server reported waitedTicks, surface it as a system message.
+    if (waitResult && waitResult.waitedTicks && waitResult.waitedTicks > 0) {
+      chat.push({
+        who: 'System',
+        text: `You waited ${waitResult.waitedTicks} tick${waitResult.waitedTicks === 1 ? '' : 's'} for business to pick up.`,
+        role: 'system',
+      });
+    }
+    lastError = null;
   } catch (err) {
     lastError = err.message;
-    try { state = await api('/game'); } catch (_) { state = null; }
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
   }
-  render();
-}
-
-async function startNegotiation() {
-  try {
-    const cust = state.currentCustomer;
-    setState(await api('/negotiate/start', {
-      method: 'POST',
-      body: {
-        item: cust.offeringItem,
-        askingPrice: cust.askingPrice,
-      },
-    }));
-  } catch (err) {
-    lastError = err.message;
-    try { state = await api('/game'); } catch (_) { state = null; }
-  }
+  await fetchLogs();
   render();
 }
 
@@ -117,17 +143,127 @@ async function negotiateAction(action, offer) {
     lastError = null;
   } catch (err) {
     lastError = err.message;
-    try { state = await api('/game'); } catch (_) { state = null; }
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
   }
   render();
 }
 
+async function sendPlayerMessage(text) {
+  if (sending) return; // ignore sends while one is already in flight
+  sending = true;
+  render();
+  try {
+    // Self-healing: if a customer is present but no negotiation is open,
+    // (re)start one. This recovers from stale/cached client state.
+    if (state && state.currentCustomer && !state.negotiation) {
+      const started = await api('/negotiate/start', { method: 'POST' });
+      setState(started);
+      render();
+    }
+    // Optimistic: show the player's message immediately.
+    chat.push({ who: 'player', text, role: 'player' });
+    render();
+
+    const result = await api('/player/message', {
+      method: 'POST',
+      body: { message: text },
+    });
+    setState(result);
+    if (result.customer) {
+      chat.push({ who: result.customer.customer, text: result.customer.message, role: 'customer' });
+    }
+    lastError = null;
+    pendingRetryMessage = null;
+  } catch (err) {
+    lastError = err.message;
+    pendingRetryMessage = text; // offer a manual retry once backoff is exhausted
+    // Never drop state to null on failure: keep whatever state we have.
+    try {
+      state = await api('/game');
+    } catch (_) {
+      // keep existing state on failure
+    }
+  } finally {
+    sending = false;
+    render();
+  }
+}
+
+async function retrySend() {
+  const text = pendingRetryMessage;
+  if (!text || sending) return;
+  pendingRetryMessage = null;
+  lastError = null;
+  render();
+  await sendPlayerMessage(text);
+}
+
 async function kickOut() {
   try {
+    // Requests a pending confirmation; the player must explicitly confirm.
     setState(await api('/customer/kick', { method: 'POST' }));
   } catch (err) {
     lastError = err.message;
-    try { state = await api('/game'); } catch (_) { state = null; }
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
+  }
+  render();
+}
+
+async function confirmKick() {
+  try {
+    setState(await api('/confirm', { method: 'POST', body: { action: 'kick' } }));
+  } catch (err) {
+    lastError = err.message;
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
+  }
+  render();
+}
+
+async function cancelKick() {
+  try {
+    setState(await api('/cancel', { method: 'POST' }));
+  } catch (err) {
+    lastError = err.message;
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
+  }
+  render();
+}
+
+async function confirmAccept() {
+  try {
+    setState(await api('/confirm', { method: 'POST', body: { action: 'accept' } }));
+  } catch (err) {
+    lastError = err.message;
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
+  }
+  render();
+}
+
+async function buybackItem(itemId, offer) {
+  try {
+    const cust = state.currentCustomer;
+    const result = await api('/customer/buyback', {
+      method: 'POST',
+      body: { itemId, offer, customerId: cust.id },
+    });
+    setState(result);
+    if (result.bought) {
+      chat.push({
+        who: cust ? cust.name : 'Customer',
+        text: `I'll buy the ${result.bought.color} ${result.bought.shape} for $${result.price}.`,
+        role: 'customer',
+      });
+    }
+    lastError = null;
+  } catch (err) {
+    lastError = err.message;
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
   }
   render();
 }
@@ -142,7 +278,8 @@ async function tick() {
     }
   } catch (err) {
     lastError = err.message;
-    try { state = await api('/game'); } catch (_) { state = null; }
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
   }
   render();
 }
@@ -152,7 +289,8 @@ async function closeDay() {
     setState(await api('/close-day', { method: 'POST' }));
   } catch (err) {
     lastError = err.message;
-    try { state = await api('/game'); } catch (_) { state = null; }
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
   }
   render();
 }
@@ -163,7 +301,8 @@ async function newDay() {
     lastError = null;
   } catch (err) {
     lastError = err.message;
-    try { state = await api('/game'); } catch (_) { state = null; }
+    // Never drop state on failure.
+    try { state = await api('/game'); } catch (_) { /* keep existing state */ }
   }
   render();
 }
@@ -185,15 +324,69 @@ function emojiOf(kind, id) {
 }
 
 function render() {
+  fetchLogs();
   const app = $('app');
+  // Always render the full page structure so elements are never destroyed
+  // (which would break focus, event listeners, and lookups like $('cash')).
+  app.innerHTML = `
+    <header>
+      <h1>Pawnshop</h1>
+      <div id="shop-status">
+        <span id="cash">Cash: $0</span>
+        <span id="day">Day: 1</span>
+        <span id="ticks">Ticks: 0</span>
+        <span id="rent">Rent: $0</span>
+      </div>
+    </header>
+    <main>
+      <aside id="inventory">
+        <h2>Inventory</h2>
+        <div id="demand-indicators" class="panel"></div>
+        <div id="inventory-list" class="panel"></div>
+      </aside>
+      <section id="conversation">
+        <div id="customer-info">
+          <span id="customer-name"></span>
+          <span id="customer-state"></span>
+        </div>
+        <div id="transcript"></div>
+        <form id="input-form">
+          <input id="message-input" type="text" placeholder="Say something..." />
+          <button type="submit" id="send-btn" class="primary">Send</button>
+          <button type="button" id="kick-btn">Kick out</button>
+          <div id="sending-indicator" class="sending-indicator" style="display:none">Waiting for customer...</div>
+        </form>
+      </section>
+    </main>
+    <aside id="controls">
+      <h2>Save / Load</h2>
+      <div class="button-row">
+        <button id="new-game" class="primary">New game</button>
+        <button id="export-save">Export save</button>
+      </div>
+      <div class="button-row">
+        <input id="import-file" type="file" accept=".json" />
+        <button id="import-save">Import save</button>
+      </div>
+      <h3 style="margin-top:1rem;font-size:0.8rem;">Logs</h3>
+      <div id="log-panel" style="font-family:monospace;font-size:0.7rem;line-height:1.1;background:#0b0b0b;color:#888;padding:0.5rem;border-radius:0.4rem;max-height:200px;overflow:auto;"></div>
+    </aside>
+  `;
+
   if (!state) {
-    app.innerHTML = `
-      <div style="padding:2rem;text-align:center;">
-        <h1>Pawnshop</h1>
-        <p>No game in progress.</p>
-        <button id="btn-new-game" class="primary">New game</button>
-      </div>`;
-    $('btn-new-game')?.addEventListener('click', () => { newGame(); });
+    const transcript = $('transcript');
+    transcript.innerHTML = '<div class="msg system">No game in progress.</div>';
+    $('customer-name').textContent = 'No customer';
+    $('customer-state').textContent = '';
+    $('message-input').disabled = true;
+    $('kick-btn').disabled = true;
+    document.getElementById('new-game')?.addEventListener('click', () => { newGame(); });
+    document.getElementById('export-save')?.addEventListener('click', saveGame);
+    document.getElementById('import-save')?.addEventListener('click', () => {
+      const file = $('import-file')?.files?.[0];
+      if (!file) return;
+      loadSave(file);
+    });
     return;
   }
 
@@ -212,8 +405,9 @@ function render() {
   const nameEl = $('customer-name');
   const stateEl = $('customer-state');
   if (cust) {
-    nameEl.textContent = cust.name;
-    stateEl.textContent = `${cust.personality} · urgency ${cust.circumstances?.urgency ?? '?'}`;
+    const returning = (cust.visits || 0) > 1;
+    nameEl.textContent = cust.name + (returning ? ' (returning)' : '');
+    stateEl.textContent = `${cust.personality} · urgency ${cust.circumstances?.urgency ?? '?'}` + (returning ? ` · visit #${cust.visits}` : '');
   } else {
     nameEl.textContent = 'No customer';
     stateEl.textContent = '';
@@ -235,14 +429,17 @@ function render() {
   const custInfo = document.createElement('div');
   custInfo.id = 'customer-details';
 
+  const interactive = !(state.closed || state.bankrupt) && state.ticks < state.dailyAllowance;
+  // Enable input only when there's an open negotiation and it's the player's turn.
+  $('message-input').disabled = !(interactive && cust && neg && neg.status === 'open' && neg.turn === 'player');
+
   if (cust && !neg) {
     const itemLine = cust.offeringItem
       ? `<div><strong>Offering:</strong> ${formatItem(cust.offeringItem)} <span style="color:var(--accent)">asking $${cust.askingPrice}</span></div>`
       : '<div><strong>Offering:</strong> (no item)</div>';
-    custInfo.innerHTML = itemLine +
-      `<button id="btn-start-neg" class="primary">Start negotiation</button>`;
-    $('input-form').style.display = 'none';
+    custInfo.innerHTML = itemLine;
     $('kick-btn').style.display = 'inline-block';
+    $('kick-btn').disabled = !interactive || !cust;
   } else if (cust && neg) {
     let itemLine = '';
     if (neg.item) {
@@ -250,28 +447,53 @@ function render() {
     }
     let actionHtml = '';
     if (neg.status === 'open' && neg.turn === 'player') {
-      const offerVal = neg.playerOffer ?? neg.askingPrice;
+      $('input-form').style.display = 'flex';
+      $('kick-btn').style.display = 'inline-block';
+      const retryBtn = pendingRetryMessage
+        ? `<button id="btn-retry" class="primary" style="margin-left:0.4rem">Retry send</button>`
+        : '';
       actionHtml = `
-        <div style="margin:0.5rem 0;">
-          <label>Your offer: $<input id="offer-input" type="number" min="1" value="${offerVal}" /></label>
-          <button id="btn-offer" class="primary">Make offer</button>
-          <button id="btn-accept">Accept their offer ($${neg.currentOffer})</button>
-          <button id="btn-reject">Reject</button>
+        <div style="margin:0.5rem 0;color:var(--muted);font-size:0.85rem;">
+          Type your reply below — e.g. “How about $20?”
+          ${retryBtn}
         </div>`;
     } else if (neg.status === 'open' && neg.turn === 'customer') {
+      $('input-form').style.display = 'flex';
+      $('kick-btn').style.display = 'inline-block';
       actionHtml = `<div style="font-style:italic;color:var(--muted)">Waiting for ${cust.name} to respond...</div>`;
     } else if (neg.status === 'accepted') {
+      $('input-form').style.display = 'flex';
+      $('kick-btn').style.display = 'inline-block';
       actionHtml = `<div style="color:var(--success)">Accepted — item purchased for $${neg.finalPrice}.</div>`;
     } else if (neg.status === 'rejected') {
+      $('input-form').style.display = 'none';
+      $('kick-btn').style.display = 'inline-block';
       actionHtml = `<div style="color:var(--error)">Offer rejected.</div>`;
     } else if (neg.status === 'walked_away') {
+      $('input-form').style.display = 'none';
+      $('kick-btn').style.display = 'none';
       actionHtml = `<div style="color:var(--error)">Customer walked away.</div>`;
     } else if (neg.status === 'abandoned') {
+      $('input-form').style.display = 'none';
+      $('kick-btn').style.display = 'none';
       actionHtml = `<div style="color:var(--muted)">Negotiation ended.</div>`;
     }
-    custInfo.innerHTML = itemLine + actionHtml;
-    $('input-form').style.display = 'none';
-    $('kick-btn').style.display = 'inline-block';
+    // Confirmation prompt for destructive actions.
+    if (state.pendingConfirm) {
+      const isKick = state.pendingConfirm.type === 'kick';
+      const target = isKick ? state.pendingConfirm.customerId : negotiation.currentOffer;
+      custInfo.innerHTML = `
+        <div style="color:var(--warning);font-weight:600;margin-bottom:0.5rem;">
+          ${isKick ? `Kick out ${target}?` : `Accept the customer's offer of $${target}?`}
+        </div>
+        <button id="btn-confirm" class="primary" style="margin-right:0.4rem">Confirm</button>
+        <button id="btn-cancel" class="primary" style="background:var(--border);color:var(--fg)">Cancel</button>
+      `;
+      $('input-form').style.display = 'none';
+      $('kick-btn').style.display = 'none';
+    } else {
+      custInfo.innerHTML = itemLine + actionHtml;
+    }
   } else {
     custInfo.innerHTML = '<button id="btn-arrive" class="primary">Wait for customer</button>';
     $('input-form').style.display = 'flex';
@@ -285,25 +507,7 @@ function render() {
     info?.parentNode?.insertBefore(custInfo, info.nextSibling);
   }
 
-  // Attach listeners to dynamic buttons (fresh each render).
-  document.querySelector('#btn-start-neg')?.addEventListener('click', () => startNegotiation());
-  document.querySelector('#btn-arrive')?.addEventListener('click', () => arriveCustomer());
-
-  const btnOffer = document.querySelector('#btn-offer');
-  const btnAccept = document.querySelector('#btn-accept');
-  const btnReject = document.querySelector('#btn-reject');
-  const offerInput = document.querySelector('#offer-input');
-  if (btnOffer) btnOffer.addEventListener('click', () => {
-    const v = parseInt(offerInput?.value || '0', 10);
-    if (!v || v <= 0) return;
-    negotiateAction('counteroffer', v);
-  });
-  if (btnAccept) btnAccept.addEventListener('click', () => {
-    negotiateAction('accept', neg.currentOffer);
-  });
-  if (btnReject) btnReject.addEventListener('click', () => {
-    negotiateAction('reject');
-  });
+  document.getElementById('btn-arrive')?.addEventListener('click', () => arriveCustomer());
 
   // Error banner.
   document.querySelector('#error-banner')?.remove();
@@ -315,43 +519,53 @@ function render() {
     custInfo.parentNode?.insertBefore(banner, custInfo);
   }
 
-  // Demand indicators.
-  const demandEl = $('demand-indicators');
-  demandEl.innerHTML = '';
-  const refs = [
-    { kind: 'color', id: 'GREEN' }, { kind: 'color', id: 'BLUE' }, { kind: 'color', id: 'RED' },
-    { kind: 'shape', id: 'CUBE' }, { kind: 'shape', id: 'SPHERE' }, { kind: 'shape', id: 'PYRAMID' },
-  ];
-  for (const ref of refs) {
-    const key = `${ref.kind}:${ref.id}`;
-    const demand = state.market?.demand?.[key] ?? 50;
-    const baseValue = state.market?.baseValues?.[key] ?? 0;
-    const row = document.createElement('div');
-    row.className = 'demand-row';
-    row.innerHTML = `
-      <span style="width:95px">${emojiOf(ref.kind, ref.id)} ${ref.id}</span>
-      <span style="width:35px;text-align:right">${Math.round(demand)}</span>
-      <div class="demand-bar"><div class="demand-fill" style="width:${Math.max(0, Math.min(100, demand))}%"></div></div>
-      <span style="width:55px;text-align:right">base $${baseValue}</span>`;
-    demandEl.appendChild(row);
+  // Diagnostic log panel so you can see exactly what's happening server-side.
+  const lp = document.getElementById('log-panel');
+  if (lp) {
+    lp.innerHTML = serverLogs
+      .slice(-12)
+      .map((e) => '<div style="font-size:0.72rem;line-height:1.2;">[' + e.t + '] ' + escapeHtml(e.m) + '</div>')
+      .join('');
+    lp.scrollTop = lp.scrollHeight;
   }
 
-  // Inventory.
-  const invList = $('inventory-list');
-  if (!state.inventory || state.inventory.length === 0) {
-    invList.innerHTML = '<div class="empty">Inventory empty.</div>';
-  } else {
-    const rows = state.inventory.map(item => `
-      <div class="item">
-        <span>${formatItem(item)}</span>
-        <span>acquired $${item.acquisitionPrice}</span>
-      </div>`).join('');
-    invList.innerHTML = rows;
+  // Attach dynamic button listeners (fresh each render).
+  document.getElementById('new-game')?.addEventListener('click', newGame);
+  document.getElementById('export-save')?.addEventListener('click', saveGame);
+  document.getElementById('import-save')?.addEventListener('click', () => {
+    const file = $('import-file')?.files?.[0];
+    if (!file) return;
+    loadSave(file);
+  });
+  document.getElementById('btn-retry')?.addEventListener('click', retrySend);
+  document.getElementById('btn-confirm')?.addEventListener('click', () => {
+    if (state.pendingConfirm?.type === 'kick') confirmKick();
+    else if (state.pendingConfirm?.type === 'accept') confirmAccept();
+  });
+  document.getElementById('btn-cancel')?.addEventListener('click', cancelKick);
+
+  // Re-focus the input so typing works immediately after every re-render,
+  // especially on mobile where the keyboard dismisses on submit.
+  // Keep the input focused during an open negotiation so typing always works,
+  // regardless of whose turn it is.
+  if (interactive && cust && neg && neg.status === 'open') {
+    $('message-input')?.focus();
   }
 
-  const interactive = !(state.closed || state.bankrupt) && state.ticks < state.dailyAllowance;
-  $('message-input').disabled = !interactive || (!cust && !neg);
-  $('kick-btn').disabled = !interactive || !cust;
+  // Attach input submit listener (fresh each render).
+  const form = $('input-form');
+  if (form) {
+    if (submitHandler) form.removeEventListener('submit', submitHandler);
+    submitHandler = async (e) => {
+      e.preventDefault();
+      const input = $('message-input');
+      if (!input.value.trim()) return;
+      const text = input.value.trim();
+      input.value = '';
+      await sendPlayerMessage(text);
+    };
+    form.addEventListener('submit', submitHandler);
+  }
 }
 
 function buildMessages() {
@@ -370,6 +584,10 @@ function buildMessages() {
       msgs.push({ role: 'system', who: 'System', text: `${e.customerId} arrived.` });
     }
   }
+  // Player/customer chat messages appear interleaved in the transcript.
+  for (const c of chat.slice(-8)) {
+    msgs.push({ role: c.role, who: c.who, text: c.text });
+  }
   return msgs;
 }
 
@@ -381,25 +599,5 @@ function showSystem(text) {
   transcript.appendChild(div);
   transcript.scrollTop = transcript.scrollHeight;
 }
-
-// ---------- Event listeners ----------
-$('input-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const input = $('message-input');
-  if (!input.value.trim()) return;
-  input.value = '';
-});
-
-$('kick-btn').addEventListener('click', kickOut);
-
-$('new-game').addEventListener('click', newGame);
-
-$('export-save').addEventListener('click', saveGame);
-
-$('import-save').addEventListener('click', () => {
-  const file = $('import-file').files?.[0];
-  if (!file) return;
-  loadSave(file);
-});
 
 loadGame();

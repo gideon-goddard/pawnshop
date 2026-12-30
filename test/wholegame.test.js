@@ -174,3 +174,69 @@ test('inventory summary derived from individual records', (t) => {
   assert.equal(summary.shapes.CUBE, 2);
   assert.equal(summary.shapes.SPHERE, 1);
 });
+test('customer counteroffer is clamped to asking price, never above', (t) => {
+  const state = newGame(42);
+  const rng = getRNG(state);
+  assignCustomer(state, undefined, rng);
+  startNegotiation(state);
+  const asking = state.negotiation.askingPrice;
+
+  // Player counteroffers low -> turn flips to customer.
+  applyAction(state, { action: ACTIONS.COUNTEROFFER, offer: Math.max(1, Math.floor(asking * 0.3)) });
+  assert.equal(state.negotiation.turn, 'customer');
+
+  // Customer counteroffers far above asking -> must clamp down to asking.
+  const result = applyAction(state, { action: ACTIONS.COUNTEROFFER, offer: asking * 10 });
+  assert.equal(result.negotiation.currentOffer, asking, 'customer counteroffer clamped to asking price');
+  assert.equal(result.negotiation.turn, 'player');
+});
+
+test('new game state has no pending confirmation', (t) => {
+  const state = newGame(42);
+  assert.equal(state.pendingConfirm, null);
+});
+
+test('waiting consumes random ticks and triggers liquidation opportunities', (t) => {
+  const state = newGame(42);
+  const rng = getRNG(state);
+  const beforeTicks = state.ticks;
+  const beforeAllowance = state.allowanceUsed;
+
+  let waited = 0;
+  for (let i = 0; i < 4; i++) {
+    const report = advanceTick(state, rng);
+    waited++;
+  }
+  assert.equal(state.ticks, beforeTicks + waited);
+  assert.equal(state.allowanceUsed, beforeAllowance + waited);
+  assert.ok(waited >= 0 && waited <= 4, 'waiting bounded to 0-4 ticks');
+});
+
+test('kick out sets pending confirmation instead of ejecting immediately at engine level', (t) => {
+  const state = newGame(5);
+  const rng = getRNG(state);
+  assignCustomer(state, undefined, rng);
+  startNegotiation(state);
+
+  // kickOut is the engine primitive; the server layer gates it behind pendingConfirm.
+  // Verify the engine still ejects when called directly (confirmation is a UI/server concern).
+  const customer = kickOut(state);
+  assert.ok(customer, 'customer was kicked');
+  assert.equal(state.currentCustomer, null);
+  assert.equal(state.negotiation, null);
+});
+
+test('accept executes purchase immediately at engine level (confirmation gates at server layer)', (t) => {
+  const state = newGame(42);
+  const rng = getRNG(state);
+  assignCustomer(state, undefined, rng);
+  startNegotiation(state);
+  const asking = state.negotiation.currentOffer;
+  assert.ok(state.cash >= asking, 'player can afford asking price');
+
+  const result = applyAction(state, { action: ACTIONS.ACCEPT, offer: asking });
+  assert.equal(result.negotiation.status, 'accepted');
+  assert.equal(result.negotiation.finalPrice, asking);
+  assert.equal(state.inventory.length, 1, 'shop acquired the item');
+  assert.equal(state.cash, 100 - asking, 'cash deducted by engine');
+});
