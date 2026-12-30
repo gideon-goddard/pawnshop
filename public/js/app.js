@@ -10,6 +10,9 @@ let sending = false;
 let pendingRetryMessage = null;
 let pendingCustomerRetry = false;
 let shellMounted = false;
+let voice = null; // SpeechRecognition instance
+let voiceListening = false;
+let voiceSupported = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 
 function $(id) { return document.getElementById(id); }
 
@@ -285,6 +288,64 @@ async function sendPlayerMessage(text, { isRetry = false } = {}) {
     render();
   }
 }
+
+
+function voiceToggle() {
+  if (!voiceSupported) {
+    lastError = 'Voice input is not supported in this browser (try Chrome/Edge).';
+    render();
+    return;
+  }
+  if (voiceListening) {
+    voiceStop();
+    return;
+  }
+  voiceStart();
+}
+
+function voiceStart() {
+  const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
+  voice = new Ctor();
+  voice.continuous = false;
+  voice.interimResults = false;
+  voice.lang = 'en-US';
+  voice.onstart = () => {
+    voiceListening = true;
+    lastError = null;
+    render();
+  };
+  voice.onresult = async (event) => {
+    const text = event.results[0][0].transcript.trim();
+    voiceListening = false;
+    render();
+    if (!text) return;
+    await sendPlayerMessage(text);
+  };
+  voice.onerror = (err) => {
+    voiceListening = false;
+    lastError = 'Voice error: ' + (err.error || 'unknown');
+    render();
+  };
+  voice.onend = () => {
+    voiceListening = false;
+    render();
+  };
+  try {
+    voice.start();
+  } catch (err) {
+    voiceListening = false;
+    lastError = 'Could not start voice input.';
+    render();
+  }
+}
+
+function voiceStop() {
+  try { voice?.stop(); } catch (_) { /* ignore */ }
+  voice = null;
+  voiceListening = false;
+  render();
+}
+
 
 async function retryCustomerTurn() {
   if (sending) return;
@@ -730,15 +791,19 @@ function render() {
       ? `<div class="offer-line"><strong>Item:</strong> ${formatItem(neg.item)} · asking $${escapeHtml(neg.askingPrice)} · current offer $${escapeHtml(neg.currentOffer)}${negotiationValue ? ` · best liquidate: $${escapeHtml(negotiationValue.value)} (margin $${escapeHtml(negotiationValue.margin >= 0 ? '+' : '')}${escapeHtml(negotiationValue.margin)})` : ''}</div>`
       : '';
 
+    const voiceButtonHtml = voiceSupported
+      ? ` <button id="btn-voice" type="button" class="${voiceListening ? 'danger' : 'primary'}" title="${voiceListening ? 'Stop listening' : 'Speak'}">${voiceListening ? '🔊 Listening…' : '🎤 Voice'}</button>`
+      : '';
+
     if (neg.status === 'open' && neg.turn === 'player') {
-      inputForm.style.display = 'flex';
       kickBtn.style.display = 'inline-block';
       kickBtn.disabled = sending;
       const retryHtml = pendingRetryMessage
         ? ' <button id="btn-retry" type="button" class="primary">Retry send</button>'
         : '';
-      custInfo.innerHTML = `${itemLine}<div class="hint">Type your reply below — e.g. “How about $20?” or “Deal.”${retryHtml}</div>`;
+      custInfo.innerHTML = `${itemLine}<div class="hint">Type your reply below — e.g. “How about $20?” or “Deal.”${retryHtml}${voiceButtonHtml}</div>`;
       $('btn-retry')?.addEventListener('click', () => retrySend());
+      $('btn-voice')?.addEventListener('click', voiceToggle);
     } else if (neg.status === 'open' && neg.turn === 'customer') {
       inputForm.style.display = 'flex';
       kickBtn.style.display = 'inline-block';
