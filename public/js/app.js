@@ -11,8 +11,9 @@ let voice = null; // SpeechRecognition instance
 let voiceListening = false;
 let voiceSupported = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 let autoVoice = voiceSupported; // hands-free: start listening on every player turn
-
-function $(id) { return document.getElementById(id); }
+let voiceAutoKey = null; // negotiation item+offer we already auto-started for
+let advanceTimer = null; // debounced leave-customer timer
+let arriveTimer = null; // debounced arrive-customer timer
 
 async function api(path, { method = 'GET', body } = {}, retries = 3) {
   const opts = { method };
@@ -866,9 +867,24 @@ function render() {
     msgInput.focus();
   }
 
-  // Hands-free continuous play: auto-start listening on every player turn.
-  if (autoVoice && canType && !voiceListening && !sending && !voice) {
-    voiceStart();
+  // Hands-free continuous play: auto-start listening once per player turn.
+  // Keyed on the negotiation item+offer+turn so we don't restart recognition
+  // repeatedly while waiting for the user to speak.
+  if (
+    autoVoice &&
+    cust &&
+    neg &&
+    neg.status === 'open' &&
+    neg.turn === 'player' &&
+    !voiceListening &&
+    !sending &&
+    !voice
+  ) {
+    const key = `${neg.item?.id}:${neg.currentOffer}:${neg.turn}`;
+    if (key !== voiceAutoKey) {
+      voiceAutoKey = key;
+      voiceStart();
+    }
   }
 
   // Auto-advance to the next customer once a deal ends and the player has
@@ -878,9 +894,13 @@ function render() {
     cust &&
     neg &&
     ['accepted', 'rejected', 'walked_away'].includes(neg.status) &&
-    !sending
+    !sending &&
+    !advanceTimer
   ) {
-    setTimeout(() => leaveCustomer(), 1200);
+    advanceTimer = setTimeout(() => {
+      advanceTimer = null;
+      leaveCustomer();
+    }, 1200);
   }
 
   // Auto-arrive a customer when the shop is idle (no customer present) so
@@ -892,9 +912,13 @@ function render() {
     !state.closed &&
     !state.bankrupt &&
     remaining > 0 &&
-    !sending
+    !sending &&
+    !arriveTimer
   ) {
-    setTimeout(() => arriveCustomer(), 1000);
+    arriveTimer = setTimeout(() => {
+      arriveTimer = null;
+      arriveCustomer();
+    }, 1000);
   }
 }
 
