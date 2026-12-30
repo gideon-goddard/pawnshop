@@ -12,8 +12,9 @@ let voiceListening = false;
 let voiceSupported = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 let autoVoice = voiceSupported; // hands-free: start listening on every player turn
 let voiceAutoKey = null; // negotiation item+offer we already auto-started for
-let advanceTimer = null; // debounced leave-customer timer
-let arriveTimer = null; // debounced arrive-customer timer
+let shellMounted = false;
+
+function $(id) { return document.getElementById(id); }
 
 async function api(path, { method = 'GET', body } = {}, retries = 3) {
   const opts = { method };
