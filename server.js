@@ -750,9 +750,14 @@ app.get('*', (_req, res) => {
   res.sendFile(join(__dirname, 'public', 'index.html'));
 });
 
-const server = createServer(app);
+const https = require('https');
+const fs = require('fs');
+const server = https.createServer({
+  key: fs.readFileSync(join(__dirname, 'certs', 'key.pem')),
+  cert: fs.readFileSync(join(__dirname, 'certs', 'cert.pem'))
+}, app);
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Pawnshop server listening on http://0.0.0.0:${PORT}`);
+  console.log(`Pawnshop server listening on https://0.0.0.0:${PORT}`);
 });
 
 export default server;

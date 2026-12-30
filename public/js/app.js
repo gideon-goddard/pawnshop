@@ -315,6 +315,17 @@ function voiceToggle() {
 function voiceStart() {
   const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
   voice = new Ctor();
+  // Check microphone permission before .start()
+  if (navigator.permissions) {
+    navigator.permissions.query({name: 'microphone'}).then(result => {
+      if (result.status === 'denied') {
+        lastError = 'Microphone permanently denied. Click the "Reset voice permissions" button above to open Chrome settings and change to Allow.';
+        voiceListening = false;
+        render();
+        return;
+      }
+    });
+  }
   voice.continuous = false;
   voice.interimResults = false;
   voice.lang = 'en-US';
