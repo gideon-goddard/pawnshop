@@ -626,10 +626,12 @@ function renderError() {
 }
 
 
-// Voice-perm-reset button handler: clears Chrome's stored mic permission so the page can prompt again on reload.
+// Voice-perm-reset button handler: opens Chrome mic settings so the user can clear the denied permission.
 document.getElementById('voice-perm-reset')?.addEventListener('click', () => {
-  localStorage.removeItem('voice-perm-granted');
-  window.location.reload();
+  // Open Chrome's microphone settings page
+  window.open('chrome://settings/content/microphone', '_blank');
+  // Also clear localStorage as a best-effort
+  try { localStorage.removeItem('voice-perm-granted'); } catch (e) {}
 });
 function render() {
   mountShell();
