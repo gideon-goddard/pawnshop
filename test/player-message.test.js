@@ -47,10 +47,12 @@ test('player accept completes purchase and clears negotiation', (t) => {
     offer: state.negotiation.currentOffer,
   });
   assert.equal(errs.length, 0, 'accept is valid');
-  const result = applyAction(state, { action: ACTIONS.ACCEPT, offer: state.negotiation.currentOffer });
+  const beforeCash = state.cash;
+  const offer = state.negotiation.currentOffer;
+  const result = applyAction(state, { action: ACTIONS.ACCEPT, offer });
   assert.equal(result.negotiation.status, 'accepted');
   assert.equal(state.inventory.length, 1, 'shop acquired the item');
-  assert.equal(state.cash, state.cash, 'cash deducted by engine');
+  assert.equal(state.cash, beforeCash - offer, 'cash deducted by engine');
 });
 
 test('player walk_away ends negotiation and clears customer', (t) => {

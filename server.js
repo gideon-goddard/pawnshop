@@ -13,17 +13,17 @@ import {
   validate,
   getRNG,
   sanitizeForClient,
+  ticksRemaining,
 } from './lib/game.js';
 import { sellToShop, shopSellsItem, customerBuys } from './lib/transactions.js';
 import { advanceTick, closeShop, newDay } from './lib/ticks.js';
-import { assignCustomer, kickOut } from './lib/customers.js';
-import { createLLMAdapter } from './lib/llm-adapter.js';
+import { assignCustomer, endVisit, kickOut } from './lib/customers.js';
+import { createLLMAdapter, normalizeOffer } from './lib/llm-adapter.js';
 import { buildCustomerContext, addMemory, addBelief } from './lib/memory.js';
 import {
   startNegotiation,
   validateAction,
   applyAction,
-  abandonNegotiation,
   ACTIONS,
 } from './lib/negotiation.js';
 
@@ -52,53 +52,47 @@ function requireState(res) {
   return true;
 }
 
-function runCustomerTurn(state, res, playerMessage = '') {
+// Merge the live persistent roster entry into the active visit object so
+// memories, beliefs, and history stay up to date even after save/load.
+function getLiveCustomer(state) {
   const customer = state.currentCustomer;
-  if (!customer) {
-    res.status(409).json({ error: 'No customer present' });
-    return false;
-  }
-  const negotiation = state.negotiation;
-  if (!negotiation || negotiation.status !== 'open') {
-    res.status(409).json({ error: 'No open negotiation' });
-    return false;
-  }
-
-  const context = buildCustomerContext(state, customer);
-  const systemPrompt =
-    'You are a customer in a pawnshop negotiation. Respond with JSON only: ' +
-    '{message, action, offer}. Actions: counteroffer, accept, reject, walk_away. ' +
-    'Never promise to change game state directly — the engine validates everything. ' +
-    `Context: ${JSON.stringify(context)}`;
-
-  const adapter = createLLMAdapter();
-  adapter
-    .getCustomerResponse({ systemPrompt, messages: playerMessage
-      ? [{ role: 'user', content: playerMessage }]
-      : [] }, state, negotiation)
-    .then((response) => {
-      const result = applyAction(state, { action: response.action, offer: response.offer });
-      const tick = advanceTick(state, getRNG(state));
-      res.json({
-        state: sanitizeForClient(state),
-        customer: customer.name,
-        negotiation: result.negotiation,
-        acquired: result.acquired,
-        response,
-        liquidation: tick.liquidation,
-      });
-    })
-    .catch((err) => {
-      res.status(400).json({ error: err.message });
-    });
-  return true;
+  if (!customer) return null;
+  const rosterEntry = state.customers.find((c) => c.id === customer.id);
+  if (!rosterEntry) return customer;
+  return {
+    ...rosterEntry,
+    ...customer,
+    visits: rosterEntry.visits ?? customer.visits,
+    lastVisitDay: rosterEntry.lastVisitDay ?? customer.lastVisitDay,
+    history: rosterEntry.history ?? customer.history ?? [],
+    memories: rosterEntry.memories ?? customer.memories ?? [],
+    beliefs: rosterEntry.beliefs ?? customer.beliefs ?? [],
+  };
 }
+
+function httpStatusForError(err) {
+  if (err?.status === 429) return 429;
+  if (err?.name === 'AbortError') return 504;
+  if (err?.status >= 500) return 502;
+  return 400;
+}
+
+function rewriteClampedOffer(message, action, rawOffer, finalOffer) {
+  if (action !== ACTIONS.COUNTEROFFER || rawOffer === finalOffer) {
+    return message;
+  }
+  return message.replace(
+    /\$\s*\d+(?:\.\d+)?|(?<![\d.])\d+(?:\.\d+)?\s*[,.]?\s*(?:credits|cash|dollars|bucks)\b|\b\d+(?:\.\d+)?\s+for\s+(?:it|me)\b/gi,
+    `$${finalOffer}`
+  );
+}
+
 function jsonState(res, state) {
   res.json(sanitizeForClient(state));
-};
+}
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 app.use(express.static(join(__dirname, 'public')));
 
 app.post('/api/new-game', (_req, res) => {
@@ -121,17 +115,19 @@ app.get('/api/game', (_req, res) => {
 
 app.post('/api/save', (_req, res) => {
   if (!requireState(res)) return;
-  res.json(sanitizeForClient(gameState));
+  res.json(serialize(gameState));
 });
 
 app.post('/api/load', (req, res) => {
   try {
-    gameState = load(req.body);
-    const errors = validate(gameState);
+    const candidate = load(req.body);
+    const errors = validate(candidate);
     if (errors.length) {
       res.status(400).json({ error: 'Invalid save state', details: errors });
       return;
     }
+    gameState = candidate;
+    log('LOAD GAME: day=' + gameState.day + ' cash=' + gameState.cash);
     jsonState(res, gameState);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -141,7 +137,7 @@ app.post('/api/load', (req, res) => {
 app.post('/api/buy', (req, res) => {
   if (!requireState(res)) return;
   try {
-    const { item, price, customerId } = req.body;
+    const { item, price, customerId } = req.body || {};
     sellToShop(gameState, { item, price, customerId });
     jsonState(res, gameState);
   } catch (err) {
@@ -152,7 +148,7 @@ app.post('/api/buy', (req, res) => {
 app.post('/api/sell', (req, res) => {
   if (!requireState(res)) return;
   try {
-    const { itemId, price, buyer } = req.body;
+    const { itemId, price, buyer } = req.body || {};
     shopSellsItem(gameState, { itemId, price, buyer });
     jsonState(res, gameState);
   } catch (err) {
@@ -160,33 +156,65 @@ app.post('/api/sell', (req, res) => {
   }
 });
 
-app.post('/api/tick', (req, res) => {
+app.post('/api/tick', (_req, res) => {
   if (!requireState(res)) return;
   const rng = getRNG(gameState);
   const report = advanceTick(gameState, rng);
   res.json({ state: sanitizeForClient(gameState), liquidation: report.liquidation });
 });
 
-app.post('/api/close-day', (req, res) => {
+app.post('/api/close-day', (_req, res) => {
   if (!requireState(res)) return;
+  if (gameState.negotiation && gameState.negotiation.status === 'open') {
+    res.status(409).json({ error: 'Finish or kick out the current customer before closing the shop.' });
+    return;
+  }
+  if (gameState.currentCustomer) {
+    endVisit(gameState);
+  }
+  gameState.pendingConfirm = null;
   const result = closeShop(gameState);
+  log('CLOSE DAY: rent=' + result.rent + ' cash=' + gameState.cash + ' bankrupt=' + result.bankrupt);
   res.json({ ...result, state: sanitizeForClient(gameState) });
 });
 
-app.post('/api/new-day', (req, res) => {
+app.post('/api/new-day', (_req, res) => {
   if (!requireState(res)) return;
+  if (gameState.bankrupt) {
+    res.status(409).json({ error: 'Game over — start a new game.' });
+    return;
+  }
+  if (!gameState.closed) {
+    res.status(409).json({ error: 'Close the shop before starting a new day.' });
+    return;
+  }
   newDay(gameState);
+  log('NEW DAY: day=' + gameState.day);
   res.json(sanitizeForClient(gameState));
 });
 
 // Wait for a customer: business is slow, so waiting consumes a random number
-// of ticks (0–3) and triggers liquidation opportunities with no customer present.
-app.post('/api/customer/wait', (req, res) => {
+// of ticks (0–3, bounded by remaining allowance) and triggers liquidation
+// opportunities with no customer present.
+app.post('/api/customer/wait', (_req, res) => {
   if (!requireState(res)) return;
   try {
+    if (gameState.closed || gameState.bankrupt) {
+      res.status(409).json({ error: gameState.bankrupt ? 'Game over — bankrupt.' : 'Shop is closed.' });
+      return;
+    }
+    if (gameState.currentCustomer) {
+      res.status(409).json({ error: 'A customer is already present' });
+      return;
+    }
+    const remaining = ticksRemaining(gameState);
+    if (remaining <= 0) {
+      res.status(409).json({ error: 'No ticks remaining today. Close the shop to end the day.' });
+      return;
+    }
     log('WAIT');
     const rng = getRNG(gameState);
-    const ticksToWait = Math.floor(rng.nextFloat() * 4); // 0, 1, 2, or 3
+    const ticksToWait = Math.min(Math.floor(rng.nextFloat() * 4), remaining); // 0..3, capped
     const reports = [];
     for (let i = 0; i < ticksToWait; i++) {
       reports.push(advanceTick(gameState, rng));
@@ -203,22 +231,48 @@ app.post('/api/customer/wait', (req, res) => {
 app.post('/api/customer/arrive', (req, res) => {
   if (!requireState(res)) return;
   try {
-    const { customerId } = req.body;
+    if (gameState.closed || gameState.bankrupt) {
+      res.status(409).json({ error: gameState.bankrupt ? 'Game over — bankrupt.' : 'Shop is closed.' });
+      return;
+    }
+    if (ticksRemaining(gameState) <= 0) {
+      res.status(409).json({ error: 'No ticks remaining today. Close the shop to end the day.' });
+      return;
+    }
+    const { customerId } = req.body || {};
     log('ARRIVE');
     const rng = getRNG(gameState);
     assignCustomer(gameState, customerId, rng);
     // Open the negotiation right away — no separate "start" step needed.
     startNegotiation(gameState);
+    log('arrived: ' + gameState.currentCustomer.name + ' asking $' + gameState.currentCustomer.askingPrice);
     res.json({ state: sanitizeForClient(gameState), negotiation: gameState.negotiation });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
+// End a finished (non-open) customer visit so the player can wait for the next customer.
+app.post('/api/customer/leave', (_req, res) => {
+  if (!requireState(res)) return;
+  if (!gameState.currentCustomer) {
+    res.status(409).json({ error: 'No customer present' });
+    return;
+  }
+  if (gameState.negotiation && gameState.negotiation.status === 'open') {
+    res.status(409).json({ error: 'Negotiation is still open. Finish or kick out the customer.' });
+    return;
+  }
+  const customer = endVisit(gameState);
+  gameState.pendingConfirm = null;
+  log('LEAVE: ' + customer.name);
+  res.json({ state: sanitizeForClient(gameState), left: customer.name });
+});
+
 app.post('/api/negotiate/action', (req, res) => {
   if (!requireState(res)) return;
   try {
-    const { action, offer } = req.body;
+    const { action, offer } = req.body || {};
     const errors = validateAction(gameState, { action, offer });
     if (errors.length) {
       res.status(400).json({ error: 'Invalid action', details: errors });
@@ -234,9 +288,10 @@ app.post('/api/negotiate/action', (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
+
 // Begin a negotiation with the current customer (used when a customer is
 // present but no negotiation is open yet).
-app.post('/api/negotiate/start', (req, res) => {
+app.post('/api/negotiate/start', (_req, res) => {
   if (!requireState(res)) return;
   try {
     if (!gameState.currentCustomer) {
@@ -256,7 +311,7 @@ app.post('/api/negotiate/start', (req, res) => {
 
 // Kick the current customer out — sets a pending confirmation so the player
 // must explicitly confirm before the customer is ejected.
-app.post('/api/customer/kick', (req, res) => {
+app.post('/api/customer/kick', (_req, res) => {
   if (!requireState(res)) return;
   try {
     if (!gameState.currentCustomer) {
@@ -274,7 +329,7 @@ app.post('/api/customer/kick', (req, res) => {
 app.post('/api/confirm', (req, res) => {
   if (!requireState(res)) return;
   try {
-    const { action } = req.body;
+    const { action } = req.body || {};
     const pending = gameState.pendingConfirm;
     log('CONFIRM: ' + action);
     if (!pending || pending.type !== action) {
@@ -283,12 +338,20 @@ app.post('/api/confirm', (req, res) => {
     }
     gameState.pendingConfirm = null;
     if (action === 'kick') {
+      if (!gameState.currentCustomer) {
+        res.status(409).json({ error: 'No customer present to kick out' });
+        return;
+      }
       kickOut(gameState);
       res.json({ state: sanitizeForClient(gameState), confirmed: 'kick' });
     } else if (action === 'accept') {
       const negotiation = gameState.negotiation;
       if (!negotiation || negotiation.status !== 'open') {
         res.status(409).json({ error: 'No open negotiation to accept' });
+        return;
+      }
+      if (pending.offer !== undefined && pending.offer !== negotiation.currentOffer) {
+        res.status(409).json({ error: 'Offer changed since confirmation was requested' });
         return;
       }
       const result = applyAction(gameState, { action: ACTIONS.ACCEPT, offer: negotiation.currentOffer });
@@ -309,7 +372,7 @@ app.post('/api/confirm', (req, res) => {
 });
 
 // Cancel a pending confirmation.
-app.post('/api/cancel', (req, res) => {
+app.post('/api/cancel', (_req, res) => {
   if (!requireState(res)) return;
   gameState.pendingConfirm = null;
   res.json(sanitizeForClient(gameState));
@@ -320,13 +383,22 @@ app.post('/api/cancel', (req, res) => {
 app.post('/api/customer/buyback', (req, res) => {
   if (!requireState(res)) return;
   try {
-    const { itemId, offer, customerId } = req.body;
-    const customer = customerId || gameState.currentCustomer;
-    if (!customer) {
+    const { itemId, offer, customerId } = req.body || {};
+    const resolvedCustomerId =
+      typeof customerId === 'string' && customerId.trim()
+        ? customerId.trim()
+        : gameState.currentCustomer?.id;
+    if (!resolvedCustomerId) {
       res.status(409).json({ error: 'No customer present' });
       return;
     }
-    const result = customerBuys(gameState, { itemId, offer, customerId: customer });
+    const numericOffer = normalizeOffer(offer);
+    const result = customerBuys(gameState, {
+      itemId,
+      offer: numericOffer,
+      customerId: resolvedCustomerId,
+    });
+    log('BUYBACK: ' + result.item.color + ' ' + result.item.shape + ' -> ' + resolvedCustomerId + ' for $' + result.price);
     res.json({ state: sanitizeForClient(gameState), bought: result.item, price: result.price });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -334,12 +406,48 @@ app.post('/api/customer/buyback', (req, res) => {
 });
 
 // LLM-driven customer turn: build bounded context, call NIM, apply action,
-// then tick + liquidation. Client applies via /api/negotiate/action semantics
-// (response includes resulting negotiation state).
-app.post('/api/llm-customer', async (_req, res) => {
+// then tick + liquidation.
+app.post('/api/llm-customer', async (req, res) => {
   if (!requireState(res)) return;
-  const { playerMessage } = _req.body || {};
-  runCustomerTurn(gameState, res, playerMessage);
+  try {
+    const { playerMessage } = req.body || {};
+    const customer = gameState.currentCustomer;
+    if (!customer) {
+      res.status(409).json({ error: 'No customer present' });
+      return;
+    }
+    const negotiation = gameState.negotiation;
+    if (!negotiation || negotiation.status !== 'open') {
+      res.status(409).json({ error: 'No open negotiation' });
+      return;
+    }
+    if (negotiation.turn !== 'customer') {
+      res.status(409).json({ error: 'It is not the customer turn', expectedTurn: negotiation.turn });
+      return;
+    }
+    const customerResponse = await runCustomerTurnAsync(gameState, playerMessage || '');
+    const rosterEntry = gameState.customers.find((c) => c.id === customer.id);
+    if (rosterEntry && customerResponse) {
+      addMemory(rosterEntry, {
+        type: 'customer_message',
+        action: customerResponse.action,
+        offer: customerResponse.offer,
+        createdAt: { tick: gameState.ticks, day: gameState.day },
+        confidence: 1.0,
+      });
+    }
+    res.json({
+      state: sanitizeForClient(gameState),
+      customer: customerResponse,
+      negotiation: customerResponse?.negotiation,
+      acquired: customerResponse?.acquired,
+      response: customerResponse,
+      liquidation: customerResponse?.liquidation,
+    });
+  } catch (err) {
+    log('LLM customer error: ' + err.message);
+    res.status(httpStatusForError(err)).json({ error: err.message, state: sanitizeForClient(gameState) });
+  }
 });
 
 // Player free-text message: parse intent as a structured negotiation action,
@@ -348,10 +456,18 @@ app.post('/api/llm-customer', async (_req, res) => {
 app.post('/api/player/message', async (req, res) => {
   if (!requireState(res)) return;
   try {
-    const { message } = req.body;
+    const { message } = req.body || {};
     log('PLAYER MSG: ' + message);
     if (typeof message !== 'string' || !message.trim()) {
       res.status(400).json({ error: 'Message is required' });
+      return;
+    }
+    if (gameState.closed || gameState.bankrupt) {
+      res.status(409).json({ error: gameState.bankrupt ? 'Game over — bankrupt.' : 'Shop is closed.' });
+      return;
+    }
+    if (gameState.pendingConfirm) {
+      res.status(409).json({ error: 'Confirm or cancel the pending action first.' });
       return;
     }
     const negotiation = gameState.negotiation;
@@ -365,36 +481,44 @@ app.post('/api/player/message', async (req, res) => {
       return;
     }
 
-    // the four engine actions. Never change state directly.
+    // Parse player intent into one of the four engine actions. Never change state directly.
     const adapter = createLLMAdapter();
-    const customer = gameState.currentCustomer;
-    const rosterEntry = gameState.customers.find((c) => c.id === customer.id);
-    const context = buildCustomerContext(gameState, customer);
+    const liveCustomer = getLiveCustomer(gameState);
+    const rosterEntry = gameState.customers.find((c) => c.id === liveCustomer.id);
+    const context = buildCustomerContext(gameState, liveCustomer);
     const systemPrompt =
       'You are the pawnshop player responding to a customer. ' +
       'Translate the player text into ONE structured negotiation action. ' +
       'Respond with JSON only: {message, action, offer}. Actions: counteroffer, accept, reject, walk_away. ' +
-      'Use counteroffer when proposing a different price (e.g. “How about $20?”). ' +
-      'Use accept ONLY when agreeing to the customer’s exact current asking price (' +
+      'Use counteroffer when proposing a different price (e.g. "How about $20?"). ' +
+      'Use accept ONLY when agreeing to the customer\'s exact current asking price (' +
       `$${negotiation.currentOffer} here). ` +
       'For counteroffer/accept, offer MUST be a positive number (extract any $ amount from the text). ' +
       'For reject/walk_away, offer is null. ' +
       `Context: ${JSON.stringify(context)}`;
 
-    const parsed = await adapter.getCustomerResponse(
-      { systemPrompt, messages: [{ role: 'user', content: message }] },
-      gameState,
-      negotiation
-    );
+    const rawText = await adapter.callModel([
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: message },
+    ]);
+    const rawParsed = adapter.parseStructuredResponse(rawText);
 
-    // Fallback: if the LLM picked counteroffer/accept but didn't extract a
-    // valid offer, pull the first dollar amount from the player's raw text so
-    // the player can always lowball freely regardless of LLM extraction.
-    let offer = parsed.offer;
-    if ((parsed.action === ACTIONS.COUNTEROFFER || parsed.action === ACTIONS.ACCEPT) && !Number.isFinite(offer)) {
-      const match = message.match(/\$\s*(\d+(?:\.\d+)?)/);
-      offer = match ? Number(match[1]) : null;
+    // Fallback extraction runs BEFORE validation so lowballs/accepts aren't
+    // rejected when the LLM omits a numeric offer.
+    let rawOffer = normalizeOffer(rawParsed?.offer);
+    if ((rawParsed?.action === ACTIONS.COUNTEROFFER || rawParsed?.action === ACTIONS.ACCEPT) && rawOffer === null) {
+      const match = message.match(/\$\s*(\d+(?:\.\d+)?)/) || message.match(/\b(\d+(?:\.\d+)?)\b/);
+      if (match) {
+        rawOffer = Number(match[1]);
+      } else if (rawParsed.action === ACTIONS.ACCEPT) {
+        rawOffer = negotiation.currentOffer;
+      }
     }
+
+    const parsed = adapter.validateAndBuild(gameState, negotiation, {
+      ...rawParsed,
+      offer: rawOffer,
+    });
 
     // Accept requires explicit confirmation so the player can't accidentally
     // take the customer's asking price with a mistyped message.
@@ -402,72 +526,93 @@ app.post('/api/player/message', async (req, res) => {
       gameState.pendingConfirm = {
         type: 'accept',
         customerId: negotiation.customerId,
-        offer: offer ?? negotiation.currentOffer,
+        offer: parsed.offer,
       };
       res.json({
         state: sanitizeForClient(gameState),
-        player: { message, ...parsed },
+        player: { ...parsed, message },
         negotiation: gameState.negotiation,
         pendingConfirm: gameState.pendingConfirm,
       });
       return;
     }
 
-    const result = applyAction(gameState, { action: parsed.action, offer });
+    const result = applyAction(gameState, { action: parsed.action, offer: parsed.offer });
     const tick = advanceTick(gameState, getRNG(gameState));
 
     // Remember what the player did so customers learn over repeated visits.
     // Write to the persistent roster entry so memories survive save/load.
-    addMemory(rosterEntry, {
-      type: 'player_action',
-      action: parsed.action,
-      offer: parsed.offer,
-      createdAt: { tick: gameState.ticks, day: gameState.day },
-      confidence: 1.0,
-    });
-    if (parsed.action === ACTIONS.COUNTEROFFER && typeof parsed.offer === 'number') {
-      addBelief(rosterEntry, {
-        content: `The player values ${negotiation.item.color} ${negotiation.item.shape} around $${parsed.offer}.`,
-        confidence: 0.6,
-        evidence: [{ type: 'offer', amount: parsed.offer, tick: gameState.ticks }],
+    if (rosterEntry) {
+      addMemory(rosterEntry, {
+        type: 'player_action',
+        action: parsed.action,
+        offer: parsed.offer,
+        createdAt: { tick: gameState.ticks, day: gameState.day },
+        confidence: 1.0,
       });
+      if (parsed.action === ACTIONS.COUNTEROFFER && typeof parsed.offer === 'number') {
+        addBelief(rosterEntry, {
+          content: `The player values ${negotiation.item.color} ${negotiation.item.shape} around $${parsed.offer}.`,
+          confidence: 0.6,
+          evidence: [{ type: 'offer', amount: parsed.offer, tick: gameState.ticks }],
+        });
+      }
     }
 
     // Customer turn: LLM responds to the player's action.
     let customerResponse = null;
     if (gameState.negotiation && gameState.negotiation.status === 'open') {
-      const custResponse = await runCustomerTurnAsync(gameState, message);
-      customerResponse = custResponse;
-      // Remember what the customer said this visit.
-      addMemory(rosterEntry, {
-        type: 'customer_message',
-        action: customerResponse.action,
-        offer: customerResponse.offer,
-        createdAt: { tick: gameState.ticks, day: gameState.day },
-        confidence: 1.0,
-      });
+      try {
+        customerResponse = await runCustomerTurnAsync(gameState, message);
+        if (rosterEntry && customerResponse) {
+          addMemory(rosterEntry, {
+            type: 'customer_message',
+            action: customerResponse.action,
+            offer: customerResponse.offer,
+            createdAt: { tick: gameState.ticks, day: gameState.day },
+            confidence: 1.0,
+          });
+        }
+      } catch (custErr) {
+        // Player's turn is already committed; surface the error cleanly with
+        // updated state so the UI can offer a "Retry customer response" action
+        // instead of soft-locking on turn === 'customer'.
+        log('Customer turn failed after player action: ' + custErr.message);
+        res.status(httpStatusForError(custErr)).json({
+          error: custErr.message,
+          needsCustomerRetry: true,
+          state: sanitizeForClient(gameState),
+          player: { ...parsed, message },
+          negotiation: result.negotiation,
+          liquidation: tick.liquidation,
+        });
+        return;
+      }
     }
 
     res.json({
       state: sanitizeForClient(gameState),
-      player: { message, ...parsed },
+      player: { ...parsed, message },
       negotiation: result.negotiation,
       acquired: result.acquired,
       liquidation: tick.liquidation,
       customer: customerResponse,
     });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    log('Player message error: ' + err.message);
+    res.status(httpStatusForError(err)).json({ error: err.message });
   }
 });
 
-// Async variant of runCustomerTurn that returns the response instead of
-// sending it over HTTP, used as the customer half of a player message turn.
+// Async customer turn used by both /api/player/message and /api/llm-customer.
 async function runCustomerTurnAsync(state, playerMessage = '') {
-  const customer = state.currentCustomer;
+  const customer = getLiveCustomer(state);
   const negotiation = state.negotiation;
   if (!customer || !negotiation || negotiation.status !== 'open') {
     return null;
+  }
+  if (negotiation.turn !== 'customer') {
+    throw new Error('It is not the customer turn');
   }
   const context = buildCustomerContext(state, customer);
   const systemPrompt =
@@ -477,28 +622,39 @@ async function runCustomerTurnAsync(state, playerMessage = '') {
     'Never counteroffer above your own asking price — the engine will clamp it anyway. ' +
     `Context: ${JSON.stringify(context)}`;
   const adapter = createLLMAdapter();
-  if (negotiation.turn !== 'customer') {
-    throw new Error('It is not the customer turn');
-  }
 
-  const response = await adapter.getCustomerResponse(
-    {
-      systemPrompt,
-      messages: playerMessage
-        ? [{ role: 'user', content: playerMessage }]
-        : [],
-    },
-    state,
-    negotiation
-  );
+  const userContent = playerMessage && playerMessage.trim()
+    ? playerMessage
+    : `Respond to the shop owner's ${negotiation.playerOffer !== null ? `offer of $${negotiation.playerOffer}` : 'opening move'}.`;
+
+  const rawText = await adapter.callModel([
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userContent },
+  ]);
+  const rawParsed = adapter.parseStructuredResponse(rawText);
+  let rawOffer = normalizeOffer(rawParsed?.offer);
+  if (rawParsed?.action === ACTIONS.ACCEPT && rawOffer === null) {
+    rawOffer = negotiation.currentOffer;
+  }
+  const response = adapter.validateAndBuild(state, negotiation, {
+    ...rawParsed,
+    offer: rawOffer,
+  });
+
   const result = applyAction(state, { action: response.action, offer: response.offer });
   const tick = advanceTick(state, getRNG(state));
-  // Return the clamped offer the engine actually committed to, so dialogue
-  // and structured offer never disagree.
+  // Return the clamped offer the engine actually committed to, and rewrite
+  // amounts in dialogue only when a counteroffer was actually clamped.
   const finalOffer = result.negotiation.currentOffer;
+  const finalMessage = rewriteClampedOffer(
+    response.message,
+    response.action,
+    response.offer,
+    finalOffer
+  );
   return {
     customer: customer.name,
-    message: response.message.replace(/\$\s*\d+(?:\.\d+)?|(?<![\d.])\d+(?:\.\d+)?\s*[,.]?\s*(?:credits|cash|dollars|bucks)\b|\b\d+(?:\.\d+)?\s+for\s+(?:it|me)\b/gi, `$${finalOffer}`),
+    message: finalMessage,
     action: response.action,
     offer: finalOffer,
     negotiation: result.negotiation,
@@ -515,6 +671,11 @@ app.get('/api/logs', (_req, res) => {
 // Health endpoint for ops/load balancers.
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok' });
+});
+
+// Return JSON 404 for unknown API routes instead of the SPA HTML fallback.
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' });
 });
 
 // SPA fallback: every non-API route serves index.html so client-side

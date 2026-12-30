@@ -11,14 +11,52 @@ Do not use this file as a substitute for TODO.md. The roadmap belongs in TODO.md
 Current Status
 
 Phase: Milestone 12 complete (LLM-versus-LLM behavioral playtest)
-Implementation status: All 12 milestones complete; stability hardening in progress
-Last updated: 2026-12-29
+Implementation status: All 12 milestones complete; full codebase audit & bug fixes complete
+Last updated: 2026-12-30
 
-The game concept and product specification are documented in README.md. All 12 implementation milestones from README §12 are complete. Five previously-failing tests now pass; privacy hardening and frontend rendering fixes applied.
+The game concept and product specification are documented in README.md. All 12 implementation milestones from README §12 are complete. Full audit completed on 2026-12-30 fixing crashing frontend errors, save/privacy leaks, LLM regex/fallback bugs, server soft-locks, validation gaps, and UI/CSS issues.
 
 ⸻
 
 Development Log
+
+2026-12-30 — Full codebase audit and bug fixes
+
+* Critical frontend fixes (`public/js/app.js`, `public/css/style.css`, `public/index.html`):
+  - Declared missing `sending`, `pendingRetryMessage`, and `pendingCustomerRetry` flags (previously threw `ReferenceError` in ES module strict mode).
+  - Fixed `negotiation.currentOffer` → `neg.currentOffer` `ReferenceError` in the accept confirmation prompt.
+  - Fixed `formatItem()` calling `emojiOf(id)` with 1 arg instead of `emojiOf(kind, id)` (was rendering `⬛` for every attribute).
+  - Fixed `api()` retrying non-retryable 4xx errors (previously caused 7s freezes on 400/409 responses).
+  - Fixed `arriveCustomer()` reading `waitedTicks` from `/customer/arrive` instead of `/customer/wait`.
+  - Fixed XSS by escaping `m.who` and all customer/item text fields rendered via `innerHTML`.
+  - Mounted `#app` shell once instead of destroying/recreating the entire DOM on every render (preserves `#import-file`, listeners, and focus).
+  - Cleared `chat` and retry flags on `newGame()` and `loadSave()`; prevented duplicate player messages on retry.
+  - Wired missing UI controls: `Close shop` / `Open Day N`, `Next customer` (`/api/customer/leave`), `Retry customer response` (`/api/llm-customer`), demand bars, derived aggregate attribute counts, individual item acquisition prices, and `Sell to <customer>` buyback buttons.
+  - Fixed `interactive` check to use `state.allowanceUsed < state.dailyAllowance`, enabled `#sending-indicator` and `#send-btn` disabled state, fixed `pendingConfirm` rendering when `cust && !neg`, and tightened dark-theme CSS (`color-scheme: dark`, file input button, hidden empty initial panels, responsive layout).
+* Critical backend & server fixes (`server.js`):
+  - Fixed `/api/save` to call `serialize(gameState)` instead of `sanitizeForClient(gameState)` (previously stripped all customer memories, beliefs, history, private inventories, and financial situations from saves).
+  - Fixed `/api/load` to validate into a local candidate before overwriting active `gameState`.
+  - Fixed `/api/customer/buyback` passing customer object instead of string `customerId` and coerced string offers via `normalizeOffer()`.
+  - Fixed `/api/player/message` fallback dollar-amount extraction running *after* `validateAndBuild()` threw (was dead code); now extracts before validating and preserves the player's original message text.
+  - Fixed soft-lock when customer LLM fails mid-turn by returning `needsCustomerRetry: true` with committed state and HTTP status codes (`429`/`502`/`504`) instead of a bare 400.
+  - Rewrote clamped counteroffer amounts in customer dialogue only when a counteroffer was actually clamped (previously mangled numbers in accept/reject/walk_away and unrelated numbers).
+  - Merged live roster entry via `getLiveCustomer()` so memories/beliefs/history stay current after save/load deserialization.
+  - Added `/api/customer/leave`, enforced allowance/closed/bankrupt/open-negotiation guards on `/api/customer/wait`, `/api/customer/arrive`, `/api/close-day`, `/api/new-day`, `/api/confirm`, and `/api/player/message`, and returned JSON 404 for unknown `/api/*` paths.
+* Engine & adapter fixes (`lib/`, `scripts/`):
+  - `lib/llm-adapter.js`: fixed double-escaped regex `/\\d+(?:\\.\\d+)?/` → `/\d+(?:\.\d+)?/` in `normalizeOffer()`, stripped trailing slash on endpoint, added 30s `AbortController` timeout, attached `error.status`, and relaxed fenced JSON regex for CRLF/bare fences.
+  - `lib/game.js`: `sanitizeForClient()` now strips private fields from `state.currentCustomer` and `_rng`; `load()` rejects `market: null` and defaults `allowanceUsed`/`pendingConfirm`; `validate()` checks `Number.isFinite` and demand/baseValue bounds.
+  - `lib/economy.js`, `lib/ticks.js`: read `state.economyParameters || TUNING`; `newDay()` resets `pendingConfirm`.
+  - `lib/transactions.js`: validated item `color` and `shape` via `isColor`/`isShape`.
+  - `lib/customers.js`: selected from `state.customers` instead of static `CUSTOMER_ROSTER`, recorded `state.ticks` in `circumstances.generatedAt`, and emitted `customer_visit` events.
+  - `lib/memory.js`: sorted same-day memories by `tick` descending and removed unused import.
+  - `lib/env.js`: resolved `.env` relative to project root instead of `process.cwd()`.
+  - `scripts/llm_vs_llm_playtest.js`: fixed `??` / `+` operator precedence bug in resale estimate.
+* Tests:
+  - Fixed tautological assertions in `test/player-message.test.js` and `test/customers.test.js`.
+  - Added 11 regression tests in `test/audit-regressions.test.js`.
+  - All 128 unit tests pass (`npm test`), plus live E2E HTTP smoke checks covering all modified endpoints.
+
+⸻
 
 2026-12-29 — Full implementation complete
 

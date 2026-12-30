@@ -38,8 +38,9 @@ test('assignCustomer picks a customer and sets visit circumstances', (t) => {
   assert.ok(customer);
   assert.equal(state.currentCustomer.id, customer.id);
   assert.ok(customer.circumstances);
-  assert.equal(customer.visits, (customer.visits || 0));
+  assert.equal(customer.visits, 1);
   assert.equal(state.currentCustomer.lastVisitDay, state.day);
+  assert.equal(state.eventLog[state.eventLog.length - 1].type, 'customer_visit');
 });
 
 test('assignCustomer rejects when a customer is already present', (t) => {

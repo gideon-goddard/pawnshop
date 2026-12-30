@@ -51,8 +51,8 @@ Never change game state directly — the engine validates everything.`;
 function playerSystemPrompt(state, negotiation) {
   const customer = state.currentCustomer;
   const item = negotiation.item;
-  const resale = state.market?.baseValues?.[`color:${item.color}`] ?? 0 +
-    state.market?.baseValues?.[`shape:${item.shape}`] ?? 0;
+  const resale = (state.market?.baseValues?.[`color:${item.color}`] ?? 0) +
+    (state.market?.baseValues?.[`shape:${item.shape}`] ?? 0);
   return `You are the pawnshop owner. You are negotiating with ${customer.name} (${customer.personality}).
 They are selling: ${item.color} ${item.shape} at asking $${negotiation.currentOffer}.
 Engine-estimated resale value (base only): ~$${resale}. Your cash: $${state.cash}. Rent due: $${state.rent}.

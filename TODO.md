@@ -15,7 +15,7 @@
 11. Whole-game deterministic playthrough — DONE
 12. LLM-versus-LLM behavioral playtest — COMPLETE (live run vs NIM succeeded)
 
-Total unit tests: 117 pass, 0 failures (npm test).
+Total unit tests: 128 pass, 0 failures (npm test).
 
 ## Features added this session (2026-12-29)
 
@@ -26,24 +26,24 @@ Total unit tests: 117 pass, 0 failures (npm test).
 5. Returning customer recognition (visit history in LLM context + "(returning)" UI badge). DONE.
 6. UI polish (chat bubbles, sell-to-customer buttons on inventory items). DONE.
 7. Network + mobile (server binds to 0.0.0.0 for Tailscale/LAN; mobile-first responsive CSS with touch-friendly controls). DONE.
-8. UI render + focus fixes (render() no longer wipes DOM on no-state; input re-focused after every re-render so typing works on mobile; "New game" now works without refresh). DONE.
-9. Natural language offer parsing (LLM extracts dollar amounts from free text; validateAndBuild coerces "$20" to numbers). DONE.
-10. Visual feedback on send (sending indicator + disabled Send button while waiting). DONE but buggy — see below.
+8. UI render + focus fixes (render() keeps shell mounted; input re-focused only when typing is enabled; "New game" resets chat state cleanly). DONE.
+9. Natural language offer parsing (LLM extracts dollar amounts from free text; normalizeOffer regex fixed and fallback runs before validation). DONE.
+10. Visual feedback on send (sending indicator + disabled Send button while waiting, plus retry buttons on transient errors). DONE.
 
-## Next session — FIRST THING TO FIX
+## Full audit completed (2026-12-30)
 
-Verified fixed: input submit listener no longer accumulates (`submitHandler` removed/re-added per render) and `sending` resets in `finally`. Open negotiations continue past the daily allowance (`canType` in render()). Remaining first-thing checks: open-negotiation flow after allowance exhaustion and buyback-through-negotiation polish.
+Fixed all audited issues across `lib/`, `server.js`, `public/`, `scripts/`, and `test/` (see `PROGRESS.md` for full breakdown). Verified with 128/128 unit tests and end-to-end API smoke checks.
 
 ## To resume work
 
 ```
 cp .env.example .env
 # fill in NIM_API_KEY in .env
-npm start          # server on http://0.0.0.0:3331 (or PORT from .env)
-npm test           # run 117 unit tests
-open http://localhost:3331 (or your Tailscale IP:PORT from another device)
+npm start          # server on http://0.0.0.0:3000 (or PORT from .env)
+npm test           # run 128 unit tests
+open http://localhost:3000 (or your Tailscale IP:PORT from another device)
 ```
 
 Repo: `gideon-goddard/pawnshop` on `main` (private).
 
-Next: fix the input-not-working-after-send bug, then further README feature work (buyback refinement, extended memory decay, additional UI polish).
+Next: live test full LLM negotiation with a valid `NIM_API_KEY`, then optional README enhancements (buyback-through-negotiation flow, extended memory decay).
