@@ -429,6 +429,28 @@ app.get('/api/inventory/values', (_req, res) => {
   }
 });
 
+// Current market resale value and margin (resale − current offer) for the
+// item in the open negotiation, so the player can see the best they can
+// liquidate the customer's offering at versus what they'd pay.
+app.get('/api/negotiation/value', (_req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const negotiation = gameState.negotiation;
+    if (!negotiation || negotiation.status !== 'open' || !negotiation.item) {
+      return res.json({ value: null });
+    }
+    const value = Math.round(resaleValue(negotiation.item, gameState));
+    const margin = value - negotiation.currentOffer;
+    res.json({
+      value,
+      margin,
+      offer: negotiation.currentOffer,
+      item: negotiation.item,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 // LLM-driven customer turn: build bounded context, call NIM, apply action,
 // then tick + liquidation.
 app.post('/api/llm-customer', async (req, res) => {

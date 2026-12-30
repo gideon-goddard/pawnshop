@@ -71,6 +71,18 @@ async function fetchValues() {
   }
 }
 
+let negotiationValue = null; // {value, margin, offer, item}
+
+async function fetchNegotiationValue() {
+  if (!state) return;
+  try {
+    const d = await api('/negotiation/value', {}, 0);
+    negotiationValue = d && d.value != null ? d : null;
+  } catch (_) {
+    // Optional diagnostics.
+  }
+}
+
 function setState(result) {
   if (result && result.state) state = result.state;
   else if (result) state = result;
@@ -413,8 +425,12 @@ function escapeHtml(text) {
 }
 
 function emojiOf(kind, id) {
-  if (kind === 'color') return { GREEN: 'G', BLUE: 'B', RED: 'R' }[id] || '?';
-  return { CUBE: '□', SPHERE: '○', PYRAMID: '△' }[id] || '?';
+  if (kind === 'color') {
+    const color = { GREEN: 'G', BLUE: 'B', RED: 'R' }[id] || '?';
+    return `<span class="attr-color attr-${id}">${escapeHtml(color)}</span>`;
+  }
+  const shape = { CUBE: '□', SPHERE: '○', PYRAMID: '△' }[id] || '?';
+  return `<span class="attr-shape attr-${id}">${escapeHtml(shape)}</span>`;
 }
 
 function formatItem(item) {
@@ -530,9 +546,8 @@ function renderError() {
 function render() {
   mountShell();
   renderError();
-  renderLogs();
   fetchValues();
-
+  fetchNegotiationValue();
   const sendingEl = $('sending-indicator');
   if (sendingEl) sendingEl.style.display = sending ? 'block' : 'none';
 
@@ -700,7 +715,7 @@ function render() {
     $('btn-cancel')?.addEventListener('click', () => cancelConfirm());
   } else if (cust && neg) {
     const itemLine = neg.item
-      ? `<div class="offer-line"><strong>Item:</strong> ${formatItem(neg.item)} · asking $${escapeHtml(neg.askingPrice)} · current offer $${escapeHtml(neg.currentOffer)}</div>`
+      ? `<div class="offer-line"><strong>Item:</strong> ${formatItem(neg.item)} · asking $${escapeHtml(neg.askingPrice)} · current offer $${escapeHtml(neg.currentOffer)}${negotiationValue ? ` · best liquidate: $${escapeHtml(negotiationValue.value)} (margin $${escapeHtml(negotiationValue.margin >= 0 ? '+' : '')}${escapeHtml(negotiationValue.margin)})` : ''}</div>`
       : '';
 
     if (neg.status === 'open' && neg.turn === 'player') {
