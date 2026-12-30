@@ -116,3 +116,30 @@ test('assignCustomer records current tick on circumstances.generatedAt', () => {
   const c = assignCustomer(state, 'marlo', getRNG(state));
   assert.equal(c.circumstances.generatedAt.tick, 7);
 });
+
+test('createLLMConfig disables thinking by default for Nemotron models', async () => {
+  const { createLLMConfig } = await import('../lib/llm-adapter.js');
+  const prevModel = process.env.NIM_MODEL;
+  const prevThink = process.env.NIM_ENABLE_THINKING;
+  delete process.env.NIM_ENABLE_THINKING;
+  try {
+    process.env.NIM_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+    assert.equal(createLLMConfig().enableThinking, false);
+    process.env.NIM_ENABLE_THINKING = 'true';
+    assert.equal(createLLMConfig().enableThinking, true);
+  } finally {
+    if (prevModel !== undefined) process.env.NIM_MODEL = prevModel;
+    else delete process.env.NIM_MODEL;
+    if (prevThink !== undefined) process.env.NIM_ENABLE_THINKING = prevThink;
+    else delete process.env.NIM_ENABLE_THINKING;
+  }
+});
+
+test('parseStructuredResponse strips <think> blocks before parsing JSON', () => {
+  const adapter = createLLMAdapter();
+  const parsed = adapter.parseStructuredResponse(
+    '<think>Let me analyze the {offer} carefully.</think>\n{"message":"I can do $25.","action":"counteroffer","offer":25}'
+  );
+  assert.equal(parsed.action, 'counteroffer');
+  assert.equal(parsed.offer, 25);
+});

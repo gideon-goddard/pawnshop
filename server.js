@@ -485,22 +485,25 @@ app.post('/api/player/message', async (req, res) => {
     const adapter = createLLMAdapter();
     const liveCustomer = getLiveCustomer(gameState);
     const rosterEntry = gameState.customers.find((c) => c.id === liveCustomer.id);
-    const context = buildCustomerContext(gameState, liveCustomer);
-    const systemPrompt =
-      'You are the pawnshop player responding to a customer. ' +
-      'Translate the player text into ONE structured negotiation action. ' +
-      'Respond with JSON only: {message, action, offer}. Actions: counteroffer, accept, reject, walk_away. ' +
+    const parserPrompt =
+      'Translate the pawnshop player text into ONE JSON object: {message, action, offer}. ' +
+      'Actions: counteroffer, accept, reject, walk_away. ' +
+      `Item: ${negotiation.item.color} ${negotiation.item.shape}. ` +
+      `Customer asking/current offer: $${negotiation.currentOffer}. Shop cash: $${gameState.cash}. ` +
       'Use counteroffer when proposing a different price (e.g. "How about $20?"). ' +
-      'Use accept ONLY when agreeing to the customer\'s exact current asking price (' +
-      `$${negotiation.currentOffer} here). ` +
-      'For counteroffer/accept, offer MUST be a positive number (extract any $ amount from the text). ' +
-      'For reject/walk_away, offer is null. ' +
-      `Context: ${JSON.stringify(context)}`;
+      `Use accept ONLY when agreeing to $${negotiation.currentOffer}. ` +
+      'For counteroffer/accept, offer MUST be a positive number. For reject/walk_away, offer is null. ' +
+      'Output JSON only.';
 
-    const rawText = await adapter.callModel([
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: message },
-    ]);
+    const parseStart = Date.now();
+    const rawText = await adapter.callModel(
+      [
+        { role: 'system', content: parserPrompt },
+        { role: 'user', content: message },
+      ],
+      { maxTokens: 160, temperature: 0.1 }
+    );
+    log(`LLM parse: ${Date.now() - parseStart}ms`);
     const rawParsed = adapter.parseStructuredResponse(rawText);
 
     // Fallback extraction runs BEFORE validation so lowballs/accepts aren't
@@ -627,10 +630,15 @@ async function runCustomerTurnAsync(state, playerMessage = '') {
     ? playerMessage
     : `Respond to the shop owner's ${negotiation.playerOffer !== null ? `offer of $${negotiation.playerOffer}` : 'opening move'}.`;
 
-  const rawText = await adapter.callModel([
-    { role: 'system', content: systemPrompt },
-    { role: 'user', content: userContent },
-  ]);
+  const custStart = Date.now();
+  const rawText = await adapter.callModel(
+    [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    { maxTokens: 320, temperature: 0.7 }
+  );
+  log(`LLM customer: ${Date.now() - custStart}ms`);
   const rawParsed = adapter.parseStructuredResponse(rawText);
   let rawOffer = normalizeOffer(rawParsed?.offer);
   if (rawParsed?.action === ACTIONS.ACCEPT && rawOffer === null) {

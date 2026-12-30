@@ -33,7 +33,8 @@ async function api(path, { method = 'GET', body } = {}, retries = 3) {
 
     if (!res.ok) {
       const data = await res.json().catch(() => ({ error: res.statusText }));
-      const retryable = res.status === 429 || (res.status >= 500 && res.status < 600);
+      // Do not auto-retry 504 timeouts — the server already waited the full LLM timeout.
+      const retryable = res.status === 429 || res.status === 502 || res.status === 503;
       if (retryable && attempt < retries) {
         await new Promise((r) => setTimeout(r, delay));
         delay = Math.min(delay * 2, 8000);
@@ -220,7 +221,7 @@ async function sendPlayerMessage(text, { isRetry = false } = {}) {
     const result = await api('/player/message', {
       method: 'POST',
       body: { message: text },
-    }, 1);
+    }, 0);
     setState(result);
     pendingRetryMessage = null;
     pendingCustomerRetry = false;
@@ -254,7 +255,7 @@ async function retryCustomerTurn() {
   sending = true;
   render();
   try {
-    const result = await api('/llm-customer', { method: 'POST', body: {} }, 1);
+    const result = await api('/llm-customer', { method: 'POST', body: {} }, 0);
     setState(result);
     pendingCustomerRetry = false;
     if (result.customer) {
