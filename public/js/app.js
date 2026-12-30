@@ -799,8 +799,8 @@ function render() {
       : '';
 
     if (neg.status === 'open' && neg.turn === 'player') {
+      inputForm.style.display = 'flex';
       kickBtn.style.display = 'inline-block';
-      kickBtn.disabled = sending;
       const retryHtml = pendingRetryMessage
         ? ' <button id="btn-retry" type="button" class="primary">Retry send</button>'
         : '';
