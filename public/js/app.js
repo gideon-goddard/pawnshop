@@ -7,12 +7,10 @@ let lastError = null;
 let serverLogs = [];
 let chat = []; // {who, text, role} player/customer/system chat messages
 let sending = false;
-let pendingRetryMessage = null;
-let pendingCustomerRetry = false;
-let shellMounted = false;
 let voice = null; // SpeechRecognition instance
 let voiceListening = false;
 let voiceSupported = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+let autoVoice = voiceSupported; // hands-free: start listening on every player turn
 
 function $(id) { return document.getElementById(id); }
 
@@ -866,6 +864,37 @@ function render() {
 
   if (canType && !sending) {
     msgInput.focus();
+  }
+
+  // Hands-free continuous play: auto-start listening on every player turn.
+  if (autoVoice && canType && !voiceListening && !sending && !voice) {
+    voiceStart();
+  }
+
+  // Auto-advance to the next customer once a deal ends and the player has
+  // seen the outcome, so the whole game plays without pressing buttons.
+  if (
+    autoVoice &&
+    cust &&
+    neg &&
+    ['accepted', 'rejected', 'walked_away'].includes(neg.status) &&
+    !sending
+  ) {
+    setTimeout(() => leaveCustomer(), 1200);
+  }
+
+  // Auto-arrive a customer when the shop is idle (no customer present) so
+  // play continues continuously.
+  if (
+    autoVoice &&
+    !cust &&
+    !neg &&
+    !state.closed &&
+    !state.bankrupt &&
+    remaining > 0 &&
+    !sending
+  ) {
+    setTimeout(() => arriveCustomer(), 1000);
   }
 }
 
