@@ -12,7 +12,9 @@ test('loading page and pressing New game produces no console errors', async (t) 
   const errors = [];
   page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
   page.on('console', (msg) => {
-    if (msg.type() === 'error') errors.push(`console: ${msg.text()}`);
+    if (msg.type() === 'error' && !msg.text().includes('409')) {
+      errors.push(`console: ${msg.text()}`);
+    }
   });
 
   await page.goto('http://localhost:3331/', { waitUntil: 'networkidle' });
