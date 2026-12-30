@@ -750,8 +750,8 @@ app.get('*', (_req, res) => {
   res.sendFile(join(__dirname, 'public', 'index.html'));
 });
 
-const https = require('https');
-const fs = require('fs');
+import https from 'https';
+import fs from 'fs';
 const server = https.createServer({
   key: fs.readFileSync(join(__dirname, 'certs', 'key.pem')),
   cert: fs.readFileSync(join(__dirname, 'certs', 'cert.pem'))
