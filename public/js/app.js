@@ -59,6 +59,18 @@ async function fetchLogs() {
   }
 }
 
+let itemValues = []; // {id, color, shape, acquisitionPrice, resaleValue, margin}
+
+async function fetchValues() {
+  if (!state) return;
+  try {
+    const d = await api('/inventory/values', {}, 0);
+    itemValues = (d && d.values) || [];
+  } catch (_) {
+    // Values are optional diagnostics.
+  }
+}
+
 function setState(result) {
   if (result && result.state) state = result.state;
   else if (result) state = result;
@@ -401,8 +413,8 @@ function escapeHtml(text) {
 }
 
 function emojiOf(kind, id) {
-  if (kind === 'color') return { GREEN: '🟩', BLUE: '🟦', RED: '🟥' }[id] || '⬜';
-  return { CUBE: '🧊', SPHERE: '🔵', PYRAMID: '🔺' }[id] || '⬛';
+  if (kind === 'color') return { GREEN: 'G', BLUE: 'B', RED: 'R' }[id] || '?';
+  return { CUBE: '□', SPHERE: '○', PYRAMID: '△' }[id] || '?';
 }
 
 function formatItem(item) {
@@ -519,6 +531,7 @@ function render() {
   mountShell();
   renderError();
   renderLogs();
+  fetchValues();
 
   const sendingEl = $('sending-indicator');
   if (sendingEl) sendingEl.style.display = sending ? 'block' : 'none';
@@ -601,7 +614,11 @@ function render() {
       const row = document.createElement('div');
       row.className = 'item';
       const label = document.createElement('span');
-      label.innerHTML = `${formatItem(item)} <span class="muted">($${escapeHtml(item.acquisitionPrice)})</span>`;
+      const value = itemValues.find((v) => v.id === item.id);
+      const marginHtml = value
+        ? ` <span class="item-value">best liquidate: $${escapeHtml(value.resaleValue)} (margin $${escapeHtml(value.margin >= 0 ? '+' : '')}${escapeHtml(value.margin)})</span>`
+        : '';
+      label.innerHTML = `${formatItem(item)} <span class="muted">($${escapeHtml(item.acquisitionPrice)})</span>${marginHtml}`;
       row.appendChild(label);
       if (cust && !state.closed && !state.bankrupt) {
         const sellBtn = document.createElement('button');

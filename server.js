@@ -20,6 +20,7 @@ import { advanceTick, closeShop, newDay } from './lib/ticks.js';
 import { assignCustomer, endVisit, kickOut } from './lib/customers.js';
 import { createLLMAdapter, normalizeOffer } from './lib/llm-adapter.js';
 import { buildCustomerContext, addMemory, addBelief } from './lib/memory.js';
+import { resaleValue } from './lib/economy.js';
 import {
   startNegotiation,
   validateAction,
@@ -400,6 +401,29 @@ app.post('/api/customer/buyback', (req, res) => {
     });
     log('BUYBACK: ' + result.item.color + ' ' + result.item.shape + ' -> ' + resolvedCustomerId + ' for $' + result.price);
     res.json({ state: sanitizeForClient(gameState), bought: result.item, price: result.price });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Current market resale value and margin (resale − acquisition price) for each
+// inventory item, so the player can see the best they can liquidate at.
+app.get('/api/inventory/values', (_req, res) => {
+  if (!requireState(res)) return;
+  try {
+    const values = (gameState.inventory || []).map((item) => {
+      const value = Math.round(resaleValue(item, gameState));
+      const margin = value - (item.acquisitionPrice ?? 0);
+      return {
+        id: item.id,
+        color: item.color,
+        shape: item.shape,
+        acquisitionPrice: item.acquisitionPrice ?? 0,
+        resaleValue: value,
+        margin,
+      };
+    });
+    res.json({ values });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
