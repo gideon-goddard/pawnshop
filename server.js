@@ -88,6 +88,21 @@ function rewriteClampedOffer(message, action, rawOffer, finalOffer) {
   );
 }
 
+
+
+function personalityInstructions(personality) {
+  switch (personality.toLowerCase()) {
+    case 'desperate_regular':
+      return 'You are in a tight financial situation. Make an opening offer that reflects urgency but dont price yourself out of the market. Be direct and mention needing the cash soon.';
+    case 'collector':
+      return 'You are a collector who values this item for its rarity or personal significance. Make a reasonable opening offer but emphasize the items value to you. Be patient and hold out for a price that reflects its true worth to you.';
+    case 'businessman':
+      return 'You are a sharp businessman. Make a calculated opening offer based on the items value. Be direct, no-nonsense, and focus on the numbers. Start with a firm but fair offer.';
+    case 'strange_local':
+    default:
+      return 'You are a local customer with your own reasons for selling. Make an opening offer that seems reasonable to you. Be somewhat unpredictable in your approach.';
+  }
+}
 function jsonState(res, state) {
   res.json(sanitizeForClient(state));
 }
@@ -681,6 +696,7 @@ async function runCustomerTurnAsync(state, playerMessage = '') {
     '{message, action, offer}. Actions: counteroffer, accept, reject, walk_away. ' +
     'Never promise to change game state directly — the engine validates everything. ' +
     'Never counteroffer above your own asking price — the engine will clamp it anyway. ' +
+    `personalityInstructions(${customer.personality || 'strange_local'}): ${personalityInstructions(customer.personality || 'strange_local')} ` +
     `Context: ${JSON.stringify(context)}`;
   const adapter = createLLMAdapter();
 
