@@ -12,7 +12,7 @@ let pendingCustomerRetry = false;
 let voice = null; // SpeechRecognition instance
 let voiceListening = false;
 let voiceSupported = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
-let autoVoice = voiceSupported; // hands-free: start listening on every player turn
+let autoVoice = false; // hands-free: start listening on every player turn
 let voiceAutoKey = null; // negotiation item+offer we already auto-started for
 let advanceTimer = null; // debounced leave-customer timer
 let arriveTimer = null; // debounced arrive-customer timer
